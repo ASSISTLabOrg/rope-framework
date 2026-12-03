@@ -1,4 +1,4 @@
-// rope — ROPE atmospheric density forecasting CLI.
+// rope CLI: `forecast` runs inference and atomically writes the cache file; `get` memory-maps it and interpolates (see docs/cli.md).
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -8,17 +8,6 @@
 #endif
 #include <windows.h>
 #endif
-//
-// Commands:
-//   rope forecast --start <ISO8601> --horizon <h> [--config <path>] [--driver <path>]
-//   rope get      --mode hold|interp --time <ISO8601> --lst <f> --lat <f> --alt <f>
-//                 [--config <path>] [--no-extrapolate-altitude] [--n-etp-pts <N>]
-//   rope get      --mode hold|interp --file <csv> [--output <path>]
-//   rope manifest [--config <path>] [--json]
-//
-// `rope forecast` runs inference in this process and atomically writes the
-// resulting grid to a per-user cache file; `rope get` reads that file
-// (memory-mapped) and interpolates locally. No background server, no IPC.
 
 #include "rope/core/datetime.h"
 #include "rope/core/platform.h"
@@ -31,6 +20,7 @@
 #include "rope/io/forecast_grid_bin.h"
 #include "rope/io/ic_table.h"
 #include "rope/io/ic_bin.h"
+#include "rope/io/latent_state_bin.h"
 #include "rope/io/mapped_forecast_grid.h"
 #include "rope/io/model_manifest.h"
 
@@ -63,12 +53,13 @@ using json   = nlohmann::json;
 // Helpers
 // ---------------------------------------------------------------------------
 
+// Path of the running executable.
 static fs::path exe_path() {
     return rope::platform::exe_path();
 }
 
+// Default config path: <exe_dir>/../config/rope.conf.
 static fs::path default_config(const fs::path& exe) {
-    // <exe_dir>/../config/rope.conf
     return exe.parent_path().parent_path() / "config" / "rope.conf";
 }
 
@@ -76,6 +67,7 @@ static fs::path default_config(const fs::path& exe) {
 // Batch-file processing for 'rope get --file'
 // ---------------------------------------------------------------------------
 
+// Answers every row of a batch CSV and prints/writes the JSON results.
 static int run_batch_get(rope::interpolate::GridInterpolator<rope::io::MappedForecastGrid>& interp,
                           const std::string& mode,
                           const fs::path& file_path,
@@ -133,6 +125,7 @@ static int run_batch_get(rope::interpolate::GridInterpolator<rope::io::MappedFor
 // main
 // ---------------------------------------------------------------------------
 
+// Parses the subcommand and dispatches to forecast/get/manifest/convert-*.
 int main(int argc, char** argv) {
     CLI::App app{"ROPE atmospheric density forecasting service", "rope"};
     app.require_subcommand(0, 1);
@@ -145,7 +138,7 @@ int main(int argc, char** argv) {
     // ---- forecast subcommand ----
     auto* fc = app.add_subcommand("forecast",
                                    "Run a forecast and cache the resulting grid");
-    std::string fc_start, fc_config, fc_zarr, fc_driver;
+    std::string fc_start, fc_config, fc_zarr, fc_driver, fc_restart, fc_save_restart;
     int         fc_horizon = 0;
     fc->add_option("--start",   fc_start,   "Forecast start time (ISO 8601, UTC)")
       ->required();
@@ -157,6 +150,10 @@ int main(int argc, char** argv) {
     fc->add_option("--driver",  fc_driver,
                    "Explicit driver .swbin/CSV path in ROPE's own format (overrides paths.driver_path; "
                    "raw CelesTrak CSVs need 'rope convert-sw' first)");
+    fc->add_option("--restart", fc_restart,
+                   "Restart from a saved latent state (.lsbin); overrides [restart] and the model's IC, skips warm-up");
+    fc->add_option("--save-restart", fc_save_restart,
+                   "Save this run's latent trajectory (.lsbin) for a later --restart; written only on success");
 
     // ---- manifest subcommand ----
     auto* mc = app.add_subcommand("manifest",
@@ -235,6 +232,16 @@ int main(int argc, char** argv) {
             auto fcfg = rope::forecast::config_from_reader(config, config_path.parent_path());
             if (!fc_driver.empty())
                 fcfg.driver_path = fs::path{fc_driver};
+            if (!fc_restart.empty())
+                fcfg.restart_path = fs::path{fc_restart};
+            const bool restarting = !fcfg.restart_path.empty();
+            const auto manifest   = rope::io::ModelManifest::load(fcfg.exported_dir);
+            if (!fc_save_restart.empty()) {
+                const fs::path save_dir = fs::absolute(fs::path{fc_save_restart}).parent_path();
+                if (!fs::is_directory(save_dir))
+                    throw std::runtime_error("--save-restart: directory does not exist: " +
+                                             save_dir.string());
+            }
             auto pipeline = rope::forecast::load(fcfg);
 
             // Output spans hour 0 (fc_start) through hour fc_horizon, inclusive.
@@ -245,7 +252,9 @@ int main(int argc, char** argv) {
                 throw std::runtime_error(
                     "forecast.warmup_time_hours must be >= 0 (got " +
                     std::to_string(fcfg.warmup_time_hours) + ")");
-            const int warmup_hours    = fcfg.warmup_time_hours;
+            // A restart state is already spun up, so warm-up is skipped and reported.
+            const int warmup_skipped  = restarting ? fcfg.warmup_time_hours : 0;
+            const int warmup_hours    = restarting ? 0 : fcfg.warmup_time_hours;
             const int run_horizon     = fc_horizon + warmup_hours;
             const int run_total_steps = run_horizon + 1;
             const std::string run_start_iso = warmup_hours > 0
@@ -273,28 +282,45 @@ int main(int argc, char** argv) {
                           << " (excludes decoder network working memory)";
                 if (warmup_hours > 0)
                     std::cerr << "  [+" << warmup_hours << "h warm-up, not cached]";
+                if (restarting)
+                    std::cerr << "  [restart: warm-up skipped (warmup_time_hours="
+                              << warmup_skipped << ")]";
                 std::cerr << "\n";
             }
 
             auto writer = rope::io::ForecastGridBinWriter::open(
                 pipeline->grid_shape(), total_steps, cache_path);
 
+            // Whole-run latent trajectory (warm-up included), written to --save-restart only after the cache file succeeds.
+            std::optional<rope::io::LatentState> restart_out;
 #ifdef ROPE_HAS_ZARR
             std::optional<rope::io::ForecastZarrWriter> zarr;
+#endif
             rope::forecast::LatentSink latent_sink;
-            if (!fc_zarr.empty()) {
-                latent_sink = [&](std::span<const float> latent_mean) {
-                    zarr = rope::io::ForecastZarrWriter::open(
-                        pipeline->grid_shape(), total_steps, pipeline->latent_dim(),
-                        pipeline->model_kind(),
-                        fc_start, fs::path{fc_zarr});
-                    // Drops the leading warmup_hours*latent_dim floats from the (run_horizon+1)*latent_dim delivery.
-                    const std::size_t skip = static_cast<std::size_t>(warmup_hours) *
-                                             static_cast<std::size_t>(pipeline->latent_dim());
-                    zarr->write_latent(latent_mean.subspan(skip));
+            if (!fc_save_restart.empty() || !fc_zarr.empty()) {
+                latent_sink = [&](std::span<const std::int64_t> latent_times,
+                                  std::span<const float> latent_mean) {
+                    if (!fc_save_restart.empty()) {
+                        restart_out.emplace();
+                        restart_out->kind = pipeline->model_kind();
+                        restart_out->k    = pipeline->latent_dim();
+                        restart_out->times.assign(latent_times.begin(), latent_times.end());
+                        restart_out->latent.assign(latent_mean.begin(), latent_mean.end());
+                    }
+#ifdef ROPE_HAS_ZARR
+                    if (!fc_zarr.empty()) {
+                        zarr = rope::io::ForecastZarrWriter::open(
+                            pipeline->grid_shape(), total_steps, pipeline->latent_dim(),
+                            pipeline->model_kind(),
+                            fc_start, fs::path{fc_zarr});
+                        // Drops the leading warmup_hours*latent_dim floats from the (run_horizon+1)*latent_dim delivery.
+                        const std::size_t skip = static_cast<std::size_t>(warmup_hours) *
+                                                 static_cast<std::size_t>(pipeline->latent_dim());
+                        zarr->write_latent(latent_mean.subspan(skip));
+                    }
+#endif
                 };
             }
-#endif
 
             std::string window_start, window_end;
             pipeline->run_streaming(run_start_iso, run_horizon, fcfg.decode_chunk_hours,
@@ -315,19 +341,29 @@ int main(int argc, char** argv) {
 #endif
                     if (out_t_offset == 0) window_start = rope::format_iso(times_trim.front());
                     window_end = rope::format_iso(times_trim.back());
-                }
-#ifdef ROPE_HAS_ZARR
-                , latent_sink
-#endif
-            );
+                },
+                latent_sink);
 
             writer.close();
 
             json status{
                 {"status",       "ok"},
                 {"window_start", window_start},
-                {"window_end",   window_end}
+                {"window_end",   window_end},
+                {"ic",           restarting ? std::string{"restart"} : manifest.ic_kind}
             };
+            if (restarting) {
+                status["restart_path"]         = fcfg.restart_path.string();
+                status["warmup_skipped_hours"] = warmup_skipped;
+            }
+
+            if (!fc_save_restart.empty()) {
+                if (!restart_out)
+                    throw std::runtime_error("--save-restart: pipeline delivered no latent trajectory");
+                restart_out->fingerprint = rope::io::model_fingerprint(fcfg.exported_dir, manifest);
+                rope::io::LatentStateBin::save(*restart_out, fs::path{fc_save_restart});
+                status["restart_saved"] = fc_save_restart;
+            }
 
 #ifdef ROPE_HAS_ZARR
             if (zarr) {
@@ -359,11 +395,14 @@ int main(int argc, char** argv) {
             auto manifest = rope::io::ModelManifest::load(exported_dir);
 
             if (mc_json) {
-                std::cout << json::parse(manifest.to_summary_json()).dump(2) << "\n";
+                std::cout << json::parse(manifest.to_summary_json(
+                                 rope::io::model_fingerprint(exported_dir, manifest))).dump(2) << "\n";
             } else {
                 std::cout << "Model kind:    " << manifest.kind << "\n";
                 std::cout << "Latent dim:    " << manifest.latent_dim << "\n";
                 std::cout << "Validated:     " << (manifest.validated ? "true" : "false") << "\n";
+                std::cout << "Fingerprint:   " << rope::io::format_fingerprint(
+                                 rope::io::model_fingerprint(exported_dir, manifest)) << "\n";
                 std::cout << "Grid:          " << manifest.grid.n_lst << " x " << manifest.grid.n_lat
                           << " x " << manifest.grid.n_alt << "  (lat " << manifest.grid.lat_min_deg
                           << ".." << manifest.grid.lat_max_deg << " deg, alt " << manifest.grid.alt_min_km
@@ -389,8 +428,7 @@ int main(int argc, char** argv) {
         try {
             rope::io::MappedForecastGrid grid = rope::io::MappedForecastGrid::open(cache_path);
 
-            // --config is optional here (unlike forecast/manifest): 'rope get' has never
-            // required a config file, so only read one if explicitly given or the default exists.
+            // --config is optional for `get`: read only if given explicitly or the default exists.
             rope::interpolate::ExtrapolationOptions etp_opts;
             fs::path gc_config_path = gc_config.empty() ? default_config(exe_path()) : fs::path{gc_config};
             if (!gc_config.empty() || fs::exists(gc_config_path)) {

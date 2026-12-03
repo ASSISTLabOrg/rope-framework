@@ -220,6 +220,8 @@ class Rope:
         start: "str | datetime",
         horizon: int,
         drivers: "dict | None" = None,
+        restart: "str | os.PathLike | None" = None,
+        save_restart: "str | os.PathLike | None" = None,
     ) -> dict:
         """
         Run a forecast and atomically write the resulting grid to the cache
@@ -240,6 +242,10 @@ class Rope:
                   explicit driver_path CSV, just supplied inline. All-or-nothing:
                   a column the model needs but this dict omits is not backfilled
                   from any other source.
+        restart : Optional saved latent state (.lsbin) to restart from; overrides
+                  the config's [restart] section and the model's IC, skips warm-up.
+        save_restart : Optional path to save this run's latent trajectory (.lsbin)
+                  for a later restart; written only if the forecast succeeds.
 
         Returns the CLI's response, e.g.:
             {"status": "ok", "window_start": "...", "window_end": "..."}
@@ -259,6 +265,10 @@ class Rope:
         cmd += ["forecast", "--start", start, "--horizon", str(horizon)]
         if self._config_path:
             cmd += ["--config", str(self._config_path)]
+        if restart is not None:
+            cmd += ["--restart", str(restart)]
+        if save_restart is not None:
+            cmd += ["--save-restart", str(save_restart)]
 
         temp_driver_path = None
         try:
@@ -424,6 +434,7 @@ class Rope:
         print(f"Model kind:    {info['kind']}")
         print(f"Latent dim:    {info['latent_dim']}")
         print(f"Validated:     {info['validated']}")
+        print(f"Fingerprint:   {info['fingerprint']}")
         grid = info["grid"]
         print(f"Grid:          {grid['n_lst']} x {grid['n_lat']} x {grid['n_alt']}"
               f"  (lat {grid['lat_min_deg']}..{grid['lat_max_deg']} deg,"

@@ -1,5 +1,7 @@
 #include "rope/forecast/pipeline.h"
 
+#include <stdexcept>
+
 namespace rope::forecast {
 
 Config config_from_reader(const io::ConfigReader& config,
@@ -26,6 +28,18 @@ Config config_from_reader(const io::ConfigReader& config,
     fcfg.decode_batch_size     = config.get_int("forecast.decode_batch_size", 0);
     // Fallback is 0, not rope.conf.in's shipped 48; a config that omits this key keeps unchanged behavior.
     fcfg.warmup_time_hours     = config.get_int("forecast.warmup_time_hours", 0);
+
+    const std::string restart = config.get("restart.restart", "false");
+    if (restart != "true" && restart != "false")
+        throw std::runtime_error(
+            "restart.restart must be 'true' or 'false' (got '" + restart + "')");
+    if (restart == "true") {
+        const std::string path = config.get("restart.path", "");
+        if (path.empty())
+            throw std::runtime_error(
+                "restart.restart = true requires a non-empty restart.path");
+        fcfg.restart_path = resolve(path);
+    }
 
     return fcfg;
 }

@@ -1,10 +1,5 @@
 #pragma once
-// forecast/pipeline.h — public interface for the ROPE forecast pipeline.
-//
-// Usage:
-//   auto cfg = rope::forecast::Config{...};
-//   auto pipe = rope::forecast::load(cfg);
-//   ForecastGrid grid = pipe->run("2024-02-09 00:00:00", 120);
+// Public forecast-pipeline interface: build a Config, load() a Pipeline, then run()/run_streaming().
 
 #include "rope/core/types.h"
 #include "rope/io/config_reader.h"
@@ -59,16 +54,20 @@ struct Config {
     // Hours run before start_time to let the model settle; spin-up only, never decoded/cached. Default 0 here; rope.conf.in ships 48.
     int warmup_time_hours = 0;
 
+    // Saved latent state (.lsbin) to restart from; overrides the manifest IC. Empty: use manifest.ic.kind.
+    std::filesystem::path restart_path;
+
     // Load-progress callback. Default (nullptr): silent.
     std::function<void(std::string_view)> log;
 };
 
-// GridChunkSink: one contiguous grid slice, increasing t_offset. LatentSink: full (H, latent_dim) trajectory, called once.
+// GridChunkSink: one contiguous grid slice, increasing t_offset. LatentSink: full (H, latent_dim) trajectory with its times, called once.
 using GridChunkSink = std::function<void(int t_offset,
                                           std::span<const std::int64_t> times,
                                           std::span<const float> density,
                                           std::span<const float> uncertainty)>;
-using LatentSink = std::function<void(std::span<const float> latent_mean)>;
+using LatentSink = std::function<void(std::span<const std::int64_t> times,
+                                       std::span<const float> latent_mean)>;
 
 // Abstract interface; constructed by load().
 class Pipeline {
@@ -98,19 +97,24 @@ public:
                           grid.uncertainty.begin() + static_cast<std::size_t>(t_offset) * voxels);
             },
             latent_mean_out
-                ? LatentSink{[latent_mean_out](std::span<const float> lm) {
+                ? LatentSink{[latent_mean_out](std::span<const std::int64_t>,
+                                               std::span<const float> lm) {
                       latent_mean_out->assign(lm.begin(), lm.end());
                   }}
                 : LatentSink{});
         return grid;
     }
 
+    // Runs hours 0..horizon from start_iso; delivers decoded chunks to sink and the latent trajectory to latent_sink.
     virtual void run_streaming(const std::string& start_iso, int horizon,
                                 int chunk_hours, const GridChunkSink& sink,
                                 const LatentSink& latent_sink = nullptr) = 0;
 
+    // Output grid this model decodes to.
     virtual GridSpec grid_shape() const = 0;
+    // Manifest kind of the loaded model.
     virtual std::string model_kind() const = 0;
+    // Latent dimension (K).
     virtual int latent_dim() const = 0;
 };
 

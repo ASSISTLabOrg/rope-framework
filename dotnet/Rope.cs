@@ -69,13 +69,19 @@ namespace RopeFramework
 
     public sealed class ForecastResult
     {
-        public string WindowStart { get; }
-        public string WindowEnd   { get; }
+        public string WindowStart  { get; }
+        public string WindowEnd    { get; }
+        /// <summary>IC used: "restart" or the model's manifest ic.kind.</summary>
+        public string Ic           { get; }
+        /// <summary>Path the latent trajectory was saved to, or "" when --save-restart was not requested.</summary>
+        public string RestartSaved { get; }
 
-        internal ForecastResult(string windowStart, string windowEnd)
+        internal ForecastResult(string windowStart, string windowEnd, string ic, string restartSaved)
         {
-            WindowStart = windowStart;
-            WindowEnd   = windowEnd;
+            WindowStart  = windowStart;
+            WindowEnd    = windowEnd;
+            Ic           = ic;
+            RestartSaved = restartSaved;
         }
     }
 
@@ -314,7 +320,27 @@ namespace RopeFramework
         ///   inline. All-or-nothing: a column the model needs but this dict omits is not
         ///   backfilled from any other source.
         /// </param>
-        public ForecastResult Forecast(string start, int horizon, IDictionary<string, object[]> drivers)
+        public ForecastResult Forecast(string start, int horizon, IDictionary<string, object[]> drivers) =>
+            Forecast(start, horizon, drivers, null, null);
+
+        /// <summary>Run a forecast, optionally restarting from and/or saving a latent state (.lsbin).</summary>
+        /// <param name="start">Forecast start time (UTC).</param>
+        /// <param name="horizon">Forecast duration in hours.</param>
+        /// <param name="drivers">Explicit driver columns, or null to use the configured driver source.</param>
+        /// <param name="restart">Saved latent state to restart from; overrides [restart] and the model's IC, skips warm-up. Null: none.</param>
+        /// <param name="saveRestart">Path to save this run's latent trajectory; written only on success. Null: none.</param>
+        public ForecastResult Forecast(DateTime start, int horizon, IDictionary<string, object[]> drivers,
+                                       string restart, string saveRestart) =>
+            Forecast(start.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss"), horizon, drivers, restart, saveRestart);
+
+        /// <summary>Run a forecast, optionally restarting from and/or saving a latent state (.lsbin).</summary>
+        /// <param name="start">ISO 8601 forecast start time string (UTC).</param>
+        /// <param name="horizon">Forecast duration in hours.</param>
+        /// <param name="drivers">Explicit driver columns, or null to use the configured driver source.</param>
+        /// <param name="restart">Saved latent state to restart from; overrides [restart] and the model's IC, skips warm-up. Null: none.</param>
+        /// <param name="saveRestart">Path to save this run's latent trajectory; written only on success. Null: none.</param>
+        public ForecastResult Forecast(string start, int horizon, IDictionary<string, object[]> drivers,
+                                       string restart, string saveRestart)
         {
             if (_exePath == null)
                 throw new InvalidOperationException(
@@ -347,6 +373,18 @@ namespace RopeFramework
                     sb.Append(tempDriverPath);
                     sb.Append('"');
                 }
+                if (restart != null)
+                {
+                    sb.Append(" --restart \"");
+                    sb.Append(restart);
+                    sb.Append('"');
+                }
+                if (saveRestart != null)
+                {
+                    sb.Append(" --save-restart \"");
+                    sb.Append(saveRestart);
+                    sb.Append('"');
+                }
 
                 var proc = Process.Start(new ProcessStartInfo(_exePath, sb.ToString())
                 {
@@ -370,7 +408,9 @@ namespace RopeFramework
                 string json = lastLine ?? "{}";
                 return new ForecastResult(
                     ExtractJsonString(json, "window_start"),
-                    ExtractJsonString(json, "window_end"));
+                    ExtractJsonString(json, "window_end"),
+                    ExtractJsonString(json, "ic"),
+                    ExtractJsonString(json, "restart_saved"));
             }
             finally
             {
@@ -549,6 +589,7 @@ namespace RopeFramework
             Console.WriteLine("Model kind:    " + info["kind"]);
             Console.WriteLine("Latent dim:    " + info["latent_dim"]);
             Console.WriteLine("Validated:     " + info["validated"]);
+            Console.WriteLine("Fingerprint:   " + info["fingerprint"]);
             var grid = (Dictionary<string, object>)info["grid"];
             Console.WriteLine("Grid:          " + grid["n_lst"] + " x " + grid["n_lat"] + " x " + grid["n_alt"] +
                                "  (lat " + grid["lat_min_deg"] + ".." + grid["lat_max_deg"] +

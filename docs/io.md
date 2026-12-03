@@ -124,7 +124,7 @@ auto table = ICTable::from_file(path);  // .icbin or CSV
 // or directly:
 ICTable table(csv_path);
 
-auto coeffs = table.get_latent_coeffs(f10, kp);  // std::vector<float>(K)
+auto coeffs = table.get_latent_coeffs(axis_values);  // std::vector<float>(K); values in axis_names() order
 table.latent_dim()  // K
 ```
 
@@ -139,16 +139,54 @@ IcBin::save(table, bin_path);          // ICTable → binary
 
 ---
 
+## Restart state I/O
+
+### LatentStateBin (`.lsbin`)
+
+```cpp
+LatentState s = LatentStateBin::load(path);   // throws on any malformed field
+LatentStateBin::save(s, path);                // validates, then temp file + rename
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| magic | uint32 | `RPLS` (`0x534C5052`) |
+| version | uint32 | `1` |
+| latent_dim | uint32 | K |
+| n_steps | uint32 | N |
+| model_fingerprint | uint64 | `io::model_fingerprint()` of the producing model |
+| kind_len, kind | uint32 + bytes | manifest kind, not NUL-terminated |
+| times | int64[N] | unix seconds, strictly hourly-contiguous |
+| latent | float32[N*K] | denormalized latent mean, row-major |
+
+| Rejected on load/save | |
+|---|---|
+| bad magic/version, N or K = 0 | |
+| file size ≠ size implied by header (truncated or trailing bytes) | |
+| non-hourly times, non-finite latents | |
+
+### Model fingerprint
+
+| | |
+|---|---|
+| Function | `io::model_fingerprint(exported_dir, manifest)` |
+| Hash | FNV-1a 64 over `model_manifest.json` + every decoder stage `stats` file |
+| Exposed | `fingerprint` (16 hex chars) in `rope manifest --json` / `rope_get_manifest_info` |
+| Use | external `.lsbin` producers stamp it; restart load rejects a mismatch |
+
+---
+
 ## Binary format details
 
 ### Magic number validation
 
-Both `.swbin` and `.icbin` validate a magic number and version on load and throw `std::runtime_error` on mismatch. This prevents silent corruption from incorrect file types or git line-ending conversion.
+`.swbin`, `.icbin` and `.lsbin` validate a magic number and version on load and throw `std::runtime_error` on mismatch. This prevents silent corruption from incorrect file types or git line-ending conversion.
 
 | Format | Magic | Hex |
 |--------|-------|-----|
 | `.swbin` | `RPSW` | `0x52505357` |
 | `.icbin` | `RPIC` | `0x52504943` |
+| `.lsbin` | `RPLS` | `0x534C5052` |
 
 All multi-byte fields are little-endian. Fixed-width integer types (`int64`, `uint32`, `float32`, `int32`) are used throughout to guarantee cross-platform byte layout.
 

@@ -1,9 +1,4 @@
-// C API implementation — wraps io::MappedForecastGrid + interpolate for
-// in-process queries.
-//
-// Exception boundary: every public function catches all exceptions and
-// converts them to return codes + err_buf.  No C++ exception may cross
-// the C boundary.
+// C API over io::MappedForecastGrid + interpolate; every public function converts all exceptions to return codes + err_buf.
 
 #include "rope/capi/rope.h"
 
@@ -208,8 +203,9 @@ int rope_get_manifest_info(const char* exported_dir,
         return ROPE_ERR_BAD_ARG;
     }
     try {
-        auto manifest = rope::io::ModelManifest::load(std::filesystem::path{exported_dir});
-        std::string summary = manifest.to_summary_json();
+        const std::filesystem::path dir{exported_dir};
+        auto manifest = rope::io::ModelManifest::load(dir);
+        std::string summary = manifest.to_summary_json(rope::io::model_fingerprint(dir, manifest));
 
         if (static_cast<int>(summary.size()) >= buf_len) {
             fill_err(err_buf, err_len,

@@ -44,6 +44,8 @@ Create a new subdirectory `src/forecast/my_new_kind/` and put `my_new_kind_pipel
 The pipeline class must:
 - Inherit `Pipeline` from `include/rope/forecast/pipeline.h`
 - Implement its pure-virtual methods: `run_streaming(start_iso, horizon, chunk_hours, sink, latent_sink)`, `grid_shape()`, `model_kind()`, `latent_dim()` — `run()` is concrete on the base class and calls `run_streaming()`
+- Get the IC via `select_ic_source(cfg, manifest, dir)`, not `make_ic_source()` — that is what makes the restart IC work for the new kind
+- Call `latent_sink(times, mu_lat)` with the denormalized latent trajectory so `--save-restart` works
 - Take `(const Config& cfg, const io::ModelManifest& manifest)` in its constructor
 
 ### 5. `src/forecast/pipeline_registry.cpp` — register it

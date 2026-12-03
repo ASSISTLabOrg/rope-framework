@@ -99,7 +99,8 @@ public sealed class ForecastFixture : IDisposable
     public static int RunCli(string exe, string cachePath, string conf,
                               params string[] args)
     {
-        var joined = $"--cache-path \"{cachePath}\" {string.Join(" ", args)} --config \"{conf}\"";
+        var quoted = Array.ConvertAll(args, a => a.Contains(' ') ? $"\"{a}\"" : a);
+        var joined = $"--cache-path \"{cachePath}\" {string.Join(" ", quoted)} --config \"{conf}\"";
         var psi = new ProcessStartInfo(exe, joined)
         {
             RedirectStandardOutput = true,
@@ -140,6 +141,37 @@ public class IntegrationTests
 
         Assert.False(string.IsNullOrEmpty(result.WindowStart));
         Assert.False(string.IsNullOrEmpty(result.WindowEnd));
+    }
+
+    [Fact]
+    public void Forecast_save_restart_then_restart_round_trips()
+    {
+        if (!_srv.Available) return;
+
+        string dir = Path.Combine(Path.GetTempPath(), $"rope_cs_restart_{Path.GetRandomFileName()}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string state = Path.Combine(dir, "state.lsbin");
+            using var rope = new Rope(
+                libPath: _srv.LibPath, exePath: _srv.ExePath,
+                cachePath: Path.Combine(dir, "forecast_grid.bin"), configPath: _srv.ConfPath);
+
+            var saved = rope.Forecast(ForecastFixture.ForecastStart, ForecastFixture.ForecastHorizon,
+                                      null, null, state);
+            Assert.Equal("ic_lookup_table", saved.Ic);
+            Assert.Equal(state, saved.RestartSaved);
+            Assert.True(File.Exists(state));
+
+            var restarted = rope.Forecast("2024-01-01 02:00:00", 1, null, state, null);
+            Assert.Equal("restart", restarted.Ic);
+            Assert.Equal("2024-01-01T02:00:00", restarted.WindowStart);
+            Assert.Equal("", restarted.RestartSaved);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
     }
 
     // ── Single-point query ───────────────────────────────────────────────────

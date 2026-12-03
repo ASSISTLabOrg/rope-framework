@@ -35,6 +35,8 @@ Defined in `include/rope/forecast/pipeline.h`.
 | `compute_uncertainty` | `true` | When false, skips UT; sets uncertainty to zero |
 | `decode_chunk_hours` | `72` | Bounds peak memory during decode (see "Streaming decode" below). `<=0` = one chunk covering the whole horizon |
 | `decode_batch_size` | `0` | Caps the decoder's per-call batch below the manifest's `DECODE_BATCH` (never above). `<=0` = use the manifest value unchanged. See "Streaming decode" below |
+| `warmup_time_hours` | `0` | Spin-up hours; applied by the CLI, which forces it to 0 under restart |
+| `restart_path` | empty | Saved latent state (`.lsbin`); non-empty selects the restart IC over `manifest.ic.kind` |
 | `log` | nullptr | `std::function<void(std::string_view)>` called with load progress |
 
 ---
@@ -46,7 +48,8 @@ Called once per `rope forecast` invocation. Loads all artifacts from `exported_d
 ```
 Load model_manifest.json  → ModelManifest (paths, columns, latent_dim, …)
 Load stats_ts.bin         → FeatureNormalizer (K, D, driver_dim)
-Load ic_table.icbin or ic_table.csv → ICTable (bilinear + nearest-neighbour)
+select_ic_source()         → restart_path set: RestartICSource (LatentStateBin; kind/latent_dim/fingerprint checked)
+                             else: make_ic_source(ic.kind) → ICTable (bilinear + nearest-neighbour)
 Resolve driver data       → SpaceWeatherDB::from_file(driver_path or cache)
 Load M base models        → vector<IModel>
 Load meta_model.onnx      → EnsembleFuser
@@ -81,7 +84,7 @@ X_init (S, D) — normalized from hist_rows
 ```
 
 For each of the S history timesteps:
-1. IC table lookup at `(f10, kp)` → K-D latent coefficient vector
+1. `IICSource::get_latent_coeffs(row)` → K-D latent: IC table at the row's axes (e.g. `(f10, kp)`), or the restart state at `row.tp`
 2. Fill driver features by column name (from manifest)
 3. Z-score normalize the full `(K + driver_dim)` vector via `FeatureNormalizer`
 
@@ -132,7 +135,7 @@ mu_lat (H+1, K):
     mu_lat[1..H] = meta_mean_norm    // H model predictions
 ```
 
-`latent_sink`, if passed, fires here once with the full `mu_lat` (all `H+1` rows, IC included), before Step 7.
+`latent_sink`, if passed, fires here once with `times` and the full `mu_lat` (all `H+1` rows, IC included), before Step 7; `--save-restart` writes this.
 
 ### Step 7: Decode — the only chunked step
 
@@ -187,7 +190,7 @@ Reference model (`K=10`, 72×36×45 grid): ~19.6 MB/chunk-hour with uncertainty 
 | ONNX backend | `src/forecast/backends/onnx_model.h` |
 | LibTorch backend | `src/forecast/backends/libtorch_model.h` |
 | Runtime version check | `src/forecast/backends/runtime_compat.h/.cpp` |
-| IC source abstraction | `src/forecast/backends/ic_source.h`, `ic_source_factory.h/.cpp`, `lookup_table_ic_source.h` |
+| IC source abstraction | `src/forecast/backends/ic_source.h`, `ic_source_factory.h/.cpp`, `lookup_table_ic_source.h`, `restart_ic_source.h` |
 | Decoder abstraction | `src/forecast/backends/decoder.h`, `decoder_factory.h/.cpp`, `coae_decoder.h/.cpp` |
 | Latent decoder (single-stage batching) | `src/forecast/backends/latent_decoder.h` |
 | Grid stitching | `src/forecast/backends/grid_stitch.h` |

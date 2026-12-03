@@ -9,7 +9,6 @@
 #include "rope/io/driver_bin.h"
 #include "rope/io/driver_cache.h"
 #include "rope/core/platform.h"
-#include "rope/core/text.h"
 
 #include <algorithm>
 #include <cmath>
@@ -29,6 +28,7 @@ namespace rope::forecast {
 
 namespace fs = std::filesystem;
 
+// Writes row's values for `cols`, in order, to out.
 static void fill_driver(const io::DriverRow&            row,
                         const std::vector<std::string>& cols,
                         float*                          out) {
@@ -36,15 +36,7 @@ static void fill_driver(const io::DriverRow&            row,
         out[i] = row.get(cols[i]);
 }
 
-static std::string join(const std::vector<std::string>& v) {
-    std::string s = "[";
-    for (std::size_t i = 0; i < v.size(); ++i) {
-        if (i) s += ", ";
-        s += v[i];
-    }
-    return s + "]";
-}
-
+// Maps a manifest backend name to a compiled-in ModelBackend; throws otherwise.
 static ModelBackend parse_backend(const std::string& s) {
     if (s == "onnx") return ModelBackend::ONNX;
 #ifdef ROPE_USE_LIBTORCH
@@ -91,7 +83,7 @@ StackedEnsemblePipeline::StackedEnsemblePipeline(
             " driver_columns but stats_ts.bin expects driver_dim=" +
             std::to_string(dd));
 
-    load_ic_source(manifest, dir);
+    load_ic_source(cfg, manifest, dir);
     log_("Loading decoder\xe2\x80\xa6");
     decoder_ = make_decoder(dir, manifest, cfg);
     load_sw_db(cfg);
@@ -110,26 +102,13 @@ StackedEnsemblePipeline::StackedEnsemblePipeline(
 // Constructor helpers
 // ---------------------------------------------------------------------------
 
-// True if both name lists match pairwise, ignoring ASCII case.
-static bool axis_names_match(const std::vector<std::string>& a, const std::vector<std::string>& b) {
-    return a.size() == b.size() &&
-           std::equal(a.begin(), a.end(), b.begin(), rope::core::iequals_ascii);
-}
-
 void StackedEnsemblePipeline::load_ic_source(
-    const io::ModelManifest& manifest, const fs::path& dir)
+    const Config& cfg, const io::ModelManifest& manifest, const fs::path& dir)
 {
-    log_("Loading IC source\xe2\x80\xa6");
-    ic_source_ = make_ic_source(dir, manifest.ic_kind);
-    if (ic_source_->latent_dim() != K_)
-        throw std::runtime_error(
-            "StackedEnsemblePipeline: manifest latent_dim=" +
-            std::to_string(K_) + " does not match IC source latent_dim=" +
-            std::to_string(ic_source_->latent_dim()));
-    if (!axis_names_match(ic_source_->axis_names(), manifest.ic_grid_axes))
-        throw std::runtime_error(
-            "StackedEnsemblePipeline: IC source axes " + join(ic_source_->axis_names()) +
-            " do not match manifest ic.params.grid_axes " + join(manifest.ic_grid_axes));
+    log_("Loading IC source\xe2\x80\xa6 (" +
+         (cfg.restart_path.empty() ? manifest.ic_kind
+                                   : "restart: " + cfg.restart_path.string()) + ")");
+    ic_source_ = select_ic_source(cfg, manifest, dir);
 }
 
 void StackedEnsemblePipeline::load_sw_db(const Config& cfg) {
@@ -195,17 +174,12 @@ std::vector<float> StackedEnsemblePipeline::build_X_init_norm(
     const int D  = ts_norm_->total_dim();
     const int Dd = ts_norm_->driver_dim();
 
-    const auto&        ic_axes = ic_source_->axis_names();
-    std::vector<float> axis_vals(ic_axes.size());
-
     std::vector<float> X(static_cast<size_t>(S_) * D, 0.0f);
     for (int s = 0; s < S_; ++s) {
         const io::DriverRow& row  = hist_rows[s];
         float*               dest = X.data() + s * D;
 
-        for (std::size_t a = 0; a < ic_axes.size(); ++a)
-            axis_vals[a] = row.get(ic_axes[a]);
-        std::vector<float> coeffs = ic_source_->get_latent_coeffs(axis_vals);
+        std::vector<float> coeffs = ic_source_->get_latent_coeffs(row);
         for (int k = 0; k < K; ++k)
             dest[k] = coeffs[k];
 
@@ -320,14 +294,14 @@ void StackedEnsemblePipeline::run_streaming(
     auto base_latents = run_base_rollout(x_chunk, H);
     auto [mu_lat, init_lat] = compute_mean_latents(x_chunk, base_latents, X_init, H);
 
-    if (latent_sink)
-        latent_sink(std::span(mu_lat));
-
     const int H_lat  = H + 1;
     const int voxels = grid_shape_.voxels();
 
     std::vector<std::int64_t> times(H_lat);
     for (int t = 0; t < H_lat; ++t) times[t] = fcast_rows[t].tp;
+
+    if (latent_sink)
+        latent_sink(std::span(times), std::span(mu_lat));
 
     if (compute_uncertainty_) {
         const int M = M_;

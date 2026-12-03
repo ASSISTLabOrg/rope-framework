@@ -178,6 +178,7 @@ add_library(rope_io STATIC
     src/io/model_manifest.cpp
     src/io/forecast_grid_bin.cpp
     src/io/mapped_forecast_grid.cpp
+    src/io/latent_state_bin.cpp
 )
 target_link_libraries(rope_io
     PUBLIC  rope_core

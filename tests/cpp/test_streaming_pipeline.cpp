@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include "rope/forecast/pipeline.h"
+#include "rope/core/datetime.h"
 #include "rope/core/types.h"
 
 #include <cstdint>
@@ -54,7 +55,7 @@ rope::ForecastGrid collect(rope::forecast::Pipeline& pipe, const std::string& st
             std::copy(uncertainty.begin(), uncertainty.end(), grid.uncertainty.begin() + t_offset * voxels);
         },
         latent_mean_out
-            ? LatentSink{[latent_mean_out](std::span<const float> lm) {
+            ? LatentSink{[latent_mean_out](std::span<const std::int64_t>, std::span<const float> lm) {
                   latent_mean_out->assign(lm.begin(), lm.end());
               }}
             : LatentSink{});
@@ -113,6 +114,7 @@ TEST_CASE("Streaming: chunk_hours=1 covers every hour exactly once") {
 TEST_CASE("Streaming: latent_sink delivers the (H_lat, K) fused latent trajectory exactly once, before any chunk") {
     auto pipe = rope::forecast::load(make_config(true));
     std::vector<float> latent_mean;
+    std::vector<std::int64_t> latent_times;
     int latent_calls = 0;
     bool latent_seen_before_first_chunk = false;
     bool any_chunk_seen = false;
@@ -121,15 +123,20 @@ TEST_CASE("Streaming: latent_sink delivers the (H_lat, K) fused latent trajector
         [&](int, std::span<const std::int64_t>, std::span<const float>, std::span<const float>) {
             any_chunk_seen = true;
         },
-        [&](std::span<const float> lm) {
+        [&](std::span<const std::int64_t> lt, std::span<const float> lm) {
             ++latent_calls;
             latent_seen_before_first_chunk = !any_chunk_seen;
+            latent_times.assign(lt.begin(), lt.end());
             latent_mean.assign(lm.begin(), lm.end());
         });
 
     CHECK(latent_calls == 1);
     CHECK(latent_seen_before_first_chunk);
     CHECK(static_cast<int>(latent_mean.size()) == (TEST_HORIZON + 1) * pipe->latent_dim());
+    REQUIRE(static_cast<int>(latent_times.size()) == TEST_HORIZON + 1);
+    CHECK(latent_times.front() == rope::parse_datetime(TEST_START));
+    for (std::size_t t = 1; t < latent_times.size(); ++t)
+        CHECK(latent_times[t] - latent_times[t - 1] == 3600);
 }
 
 TEST_CASE("Streaming: latent_mean via run_streaming() matches Pipeline::run()'s latent_mean_out") {

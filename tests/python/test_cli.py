@@ -178,6 +178,186 @@ def test_forecast_warmup_runs_wider_but_writes_and_queries_only_the_requested_wi
     assert before_start.returncode != 0, "warmup hours must not be queryable"
 
 
+# ---------------------------------------------------------------------------
+# restart IC (--restart / --save-restart / [restart])
+# ---------------------------------------------------------------------------
+
+RESTART_START = "2024-01-01 10:00:00"
+
+
+def _write_long_conf(path: Path, extra: str = "") -> None:
+    """Config against sw_test_long.csv (wide enough for warm-up and restart windows)."""
+    path.write_text(
+        f"[forecast]\n"
+        f"warmup_time_hours = 24\n"
+        f"[paths]\n"
+        f"exported_dir = {FIXTURE_DIR / 'test_models'}\n"
+        f"driver_path  = {FIXTURE_DIR / 'sw_test_long.csv'}\n"
+        f"{extra}"
+    )
+
+
+def _forecast(cache, conf, start, horizon, *extra):
+    """Runs `rope forecast` against `cache`/`conf` with extra flags."""
+    return _rope(
+        "--cache-path", str(cache), "forecast",
+        "--start", start, "--horizon", str(horizon),
+        "--config", str(conf), *extra,
+    )
+
+
+def _status(result) -> dict:
+    """Parses the forecast status JSON from the last stdout line."""
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+@pytest.fixture(scope="module")
+def saved_restart(tmp_path_factory):
+    """A .lsbin saved by a 20h forecast from FORECAST_START (24h warm-up included)."""
+    tmp  = tmp_path_factory.mktemp("rope_restart")
+    conf = tmp / "rope.conf"
+    _write_long_conf(conf)
+    state = tmp / "state.lsbin"
+    result = _forecast(tmp / "grid.bin", conf, FORECAST_START, 20, "--save-restart", str(state))
+    assert result.returncode == 0, f"save-restart forecast failed:\n{result.stderr}"
+    data = _status(result)
+    assert data["ic"] == "ic_lookup_table"
+    assert data["restart_saved"] == str(state)
+    assert state.is_file()
+    return state
+
+
+def test_restart_flag_restarts_skips_warmup_and_is_queryable(saved_restart, tmp_path):
+    conf  = tmp_path / "rope.conf"
+    _write_long_conf(conf)
+    cache = tmp_path / "grid.bin"
+    result = _forecast(cache, conf, RESTART_START, 5, "--restart", str(saved_restart))
+    assert result.returncode == 0, f"restart forecast failed:\n{result.stderr}"
+    data = _status(result)
+    assert data["ic"] == "restart"
+    assert data["restart_path"] == str(saved_restart)
+    assert data["warmup_skipped_hours"] == 24
+    assert data["window_start"] == "2024-01-01T10:00:00"
+    assert data["window_end"]   == "2024-01-01T15:00:00"
+    assert "warm-up skipped (warmup_time_hours=24)" in result.stderr
+
+    probe = _rope(
+        "--cache-path", str(cache), "get", "--mode", "interp",
+        "--time", "2024-01-01T12:30:00", "--lst", "12.0", "--lat", "45.0", "--alt", "400.0",
+    )
+    assert probe.returncode == 0, probe.stderr
+
+
+def test_restart_config_section_selects_restart(saved_restart, tmp_path):
+    conf = tmp_path / "rope.conf"
+    _write_long_conf(conf, f"[restart]\nrestart = true\npath = {saved_restart}\n")
+    result = _forecast(tmp_path / "grid.bin", conf, RESTART_START, 3)
+    assert result.returncode == 0, result.stderr
+    assert _status(result)["ic"] == "restart"
+
+
+def test_restart_flag_overrides_config_path(saved_restart, tmp_path):
+    conf = tmp_path / "rope.conf"
+    _write_long_conf(conf, f"[restart]\nrestart = true\npath = {tmp_path / 'missing.lsbin'}\n")
+    result = _forecast(tmp_path / "grid.bin", conf, RESTART_START, 3, "--restart", str(saved_restart))
+    assert result.returncode == 0, result.stderr
+    assert _status(result)["restart_path"] == str(saved_restart)
+
+
+def test_restart_config_false_uses_manifest_ic(saved_restart, tmp_path):
+    conf = tmp_path / "rope.conf"
+    _write_long_conf(conf, f"[restart]\nrestart = false\npath = {saved_restart}\n")
+    result = _forecast(tmp_path / "grid.bin", conf, RESTART_START, 3)
+    assert result.returncode == 0, result.stderr
+    data = _status(result)
+    assert data["ic"] == "ic_lookup_table"
+    assert "warmup_skipped_hours" not in data
+
+
+def test_restart_config_true_without_path_fails(tmp_path):
+    conf = tmp_path / "rope.conf"
+    _write_long_conf(conf, "[restart]\nrestart = true\n")
+    result = _forecast(tmp_path / "grid.bin", conf, RESTART_START, 3)
+    assert result.returncode != 0
+    assert "restart.path" in result.stderr
+
+
+@pytest.mark.parametrize("case", ["missing_file", "uncovered_window"])
+def test_failed_restart_leaves_existing_cache_intact(saved_restart, tmp_path, case):
+    conf  = tmp_path / "rope.conf"
+    _write_long_conf(conf)
+    cache = tmp_path / "grid.bin"
+    first = _forecast(cache, conf, FORECAST_START, FORECAST_HORIZON)
+    assert first.returncode == 0, first.stderr
+    before = cache.read_bytes()
+
+    if case == "missing_file":
+        bad = _forecast(cache, conf, RESTART_START, 3, "--restart", str(tmp_path / "nope.lsbin"))
+        assert "cannot open restart file" in bad.stderr
+    else:
+        # The saved state starts at 2023-12-31T00; a window ending there needs earlier hours.
+        bad = _forecast(cache, conf, "2023-12-31 00:00:00", 3, "--restart", str(saved_restart))
+        assert "no latent at" in bad.stderr
+    assert bad.returncode != 0
+    assert cache.read_bytes() == before, "a failed restart must not clobber the cache file"
+
+
+def test_failed_forecast_never_writes_or_clobbers_save_restart(saved_restart, tmp_path):
+    conf = tmp_path / "rope.conf"
+    _write_long_conf(conf)
+    existing = tmp_path / "existing.lsbin"
+    existing.write_bytes(saved_restart.read_bytes())
+    before = existing.read_bytes()
+    fresh = tmp_path / "fresh.lsbin"
+
+    for target in (existing, fresh):
+        bad = _forecast(tmp_path / "grid.bin", conf, RESTART_START, 3,
+                        "--restart", str(tmp_path / "nope.lsbin"), "--save-restart", str(target))
+        assert bad.returncode != 0
+    assert existing.read_bytes() == before
+    assert not fresh.exists()
+    assert list(tmp_path.glob("*.tmp-*")) == []
+
+
+def test_save_restart_into_missing_directory_fails_before_running(tmp_path):
+    conf = tmp_path / "rope.conf"
+    _write_long_conf(conf)
+    cache = tmp_path / "grid.bin"
+    result = _forecast(cache, conf, FORECAST_START, 3,
+                       "--save-restart", str(tmp_path / "no_such_dir" / "s.lsbin"))
+    assert result.returncode != 0
+    assert "directory does not exist" in result.stderr
+    assert not cache.exists()
+
+
+def test_restart_chain_from_a_restarted_run(saved_restart, tmp_path):
+    """A restarted run can itself save a state that a further restart accepts."""
+    conf = tmp_path / "rope.conf"
+    _write_long_conf(conf)
+    second = tmp_path / "second.lsbin"
+    r1 = _forecast(tmp_path / "grid.bin", conf, RESTART_START, 6,
+                   "--restart", str(saved_restart), "--save-restart", str(second))
+    assert r1.returncode == 0, r1.stderr
+    r2 = _forecast(tmp_path / "grid.bin", conf, "2024-01-01 14:00:00", 3, "--restart", str(second))
+    assert r2.returncode == 0, r2.stderr
+    assert _status(r2)["ic"] == "restart"
+
+
+def test_rope_binding_forecast_restart_kwargs(saved_restart, tmp_path):
+    sys.path.insert(0, str(_project_root / "python"))
+    from rope import Rope
+
+    conf = tmp_path / "rope.conf"
+    _write_long_conf(conf)
+    out = tmp_path / "binding.lsbin"
+    r = Rope(lib_path=Path(ROPE_LIB), exe_path=Path(ROPE_EXE),
+             cache_path=str(tmp_path / "grid.bin"), config_path=conf)
+    result = r.forecast(RESTART_START, 4, restart=saved_restart, save_restart=out)
+    assert result["ic"] == "restart"
+    assert result["restart_saved"] == str(out)
+    assert out.is_file()
+
+
 def test_rope_binding_forecast_uses_custom_cache_path(tmp_path):
     """Regression test: Rope.forecast() must pass --cache-path when a custom
     cache_path is configured -- otherwise it silently falls back to the
@@ -312,6 +492,8 @@ def test_manifest_json_is_well_formed(forecast_cache):
     names = [c["name"] for c in data["drivers"]["columns"]]
     assert names == ["f10", "kp", "t1", "t2", "t3", "t4"]
     assert data["ic"]["axes"] == ["f10", "kp"]
+    assert len(data["fingerprint"]) == 16
+    int(data["fingerprint"], 16)
 
 
 # ---------------------------------------------------------------------------

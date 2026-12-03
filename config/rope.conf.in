@@ -22,6 +22,16 @@ decode_batch_size = 0
 warmup_time_hours = 48
 
 # ---------------------------------------------------------------------------
+[restart]
+# ---------------------------------------------------------------------------
+
+# true: restart from a saved latent state (.lsbin); overrides the model's IC and skips warm-up
+restart = false
+
+# Restart file from rope forecast --save-restart; required when restart = true
+# path = ../restart/state.lsbin
+
+# ---------------------------------------------------------------------------
 [paths]
 # ---------------------------------------------------------------------------
 

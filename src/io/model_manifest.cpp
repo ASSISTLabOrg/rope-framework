@@ -4,6 +4,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cstdio>
 #include <fstream>
 #include <set>
 #include <sstream>
@@ -11,6 +12,7 @@
 
 namespace rope::io {
 
+// Error text for a missing required manifest field.
 static std::string missing_field(const char* field, const std::string& path) {
     return std::string("ModelManifest::load: missing required field '") +
            field + "' in " + path;
@@ -319,9 +321,42 @@ ModelManifest ModelManifest::load(const std::filesystem::path& exported_dir) {
     return m;
 }
 
-std::string ModelManifest::to_summary_json() const {
+// Folds the bytes of `path` into the running FNV-1a 64 hash `h`; throws if unreadable.
+static void fnv1a_file(const std::filesystem::path& path, std::uint64_t& h) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f)
+        throw std::runtime_error("model_fingerprint: cannot open " + path.string());
+    char buf[65536];
+    while (f.read(buf, sizeof(buf)) || f.gcount() > 0) {
+        const auto n = static_cast<std::size_t>(f.gcount());
+        for (std::size_t i = 0; i < n; ++i) {
+            h ^= static_cast<unsigned char>(buf[i]);
+            h *= 0x100000001b3ull;
+        }
+    }
+    if (f.bad())
+        throw std::runtime_error("model_fingerprint: read failed for " + path.string());
+}
+
+std::uint64_t model_fingerprint(const std::filesystem::path& exported_dir,
+                                const ModelManifest&         manifest) {
+    std::uint64_t h = 0xcbf29ce484222325ull;
+    fnv1a_file(exported_dir / "model_manifest.json", h);
+    for (const auto& ds : manifest.decoder_stages)
+        fnv1a_file(exported_dir / ds.stats, h);
+    return h;
+}
+
+std::string format_fingerprint(std::uint64_t fingerprint) {
+    char buf[17];
+    std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(fingerprint));
+    return buf;
+}
+
+std::string ModelManifest::to_summary_json(std::uint64_t fingerprint) const {
     nlohmann::json j;
-    j["kind"]       = kind;
+    j["kind"]        = kind;
+    j["fingerprint"] = format_fingerprint(fingerprint);
     j["latent_dim"] = latent_dim;
     j["validated"]  = validated;
     j["grid"] = {

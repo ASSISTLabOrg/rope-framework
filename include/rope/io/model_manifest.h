@@ -1,6 +1,7 @@
 #pragma once
 #include "rope/core/types.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -39,8 +40,7 @@ struct RuntimeRequirements {
     std::string libtorch;     // major.minor, empty if not required by this manifest
 };
 
-// One entry of manifest.drivers.columns — a human-readable copy of what a
-// driver column means, written at export time (see docs/driver-system.md).
+// One manifest.drivers.columns entry: name + export-time description (docs/driver-system.md).
 struct DriverColumnInfo {
     std::string name;
     std::string description;
@@ -51,16 +51,13 @@ struct ModelManifest {
     std::string kind;
     RuntimeRequirements runtime_requirements;
 
-    // Kind-agnostic data-contract fields, parsed from the manifest's top-level
-    // "drivers" block ({source, columns: [{name, description}]}).
+    // Kind-agnostic data contract from the top-level "drivers" block ({source, columns: [{name, description}]}).
     int                           latent_dim = 0;
     std::vector<std::string>      driver_columns;      // names only, in feature-vector order
     std::string                   driver_source;
     std::vector<DriverColumnInfo> driver_column_info;  // name + description, same order
 
-    // Whether this model has been validated against a rope-registry
-    // validation suite. Informational only — not consumed by the C++ loader
-    // beyond parsing it; see rope-registry's manifest-envelope.schema.json.
+    // Validated against a rope-registry suite; informational only, parsed but not otherwise consumed.
     bool validated = false;
 
     // Required — every model declares the grid it was trained/exported on.
@@ -78,9 +75,7 @@ struct ModelManifest {
     // manifest.decoder.kind. Not validated here — see forecast::make_decoder().
     std::string decoder_kind;
 
-    // manifest.decoder.params.stages, manifest.decoder.params.decode_batch_size.
-    // Parsed unconditionally regardless of decoder_kind's value (only one decoder
-    // kind exists today) — same known limitation as ic_grid_axes vs ic_kind.
+    // manifest.decoder.params.{stages, decode_batch_size}; parsed regardless of decoder_kind (one kind exists today).
     std::vector<DecoderStageSpec> decoder_stages;
     int                           decode_batch_size = 0;
 
@@ -90,11 +85,15 @@ struct ModelManifest {
     // Throws on missing/malformed file, unsupported schema_version/kind, or invalid fields.
     static ModelManifest load(const std::filesystem::path& exported_dir);
 
-    // Human/machine-readable summary — kind, latent_dim, grid, validated,
-    // and the ordered driver column list with descriptions. Shared by the
-    // C API (rope_get_manifest_info) and the CLI (`rope manifest`), so both
-    // report identical information.
-    std::string to_summary_json() const;
+    // JSON summary (kind, fingerprint, latent_dim, grid, validated, ic, drivers) shared by rope_get_manifest_info and `rope manifest`.
+    std::string to_summary_json(std::uint64_t fingerprint) const;
 };
+
+// FNV-1a 64 over model_manifest.json and every decoder stage's stats file; identifies the model's latent space.
+std::uint64_t model_fingerprint(const std::filesystem::path& exported_dir,
+                                const ModelManifest&         manifest);
+
+// 16-char lowercase hex rendering of a fingerprint.
+std::string format_fingerprint(std::uint64_t fingerprint);
 
 } // namespace rope::io

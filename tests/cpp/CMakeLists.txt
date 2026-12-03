@@ -36,6 +36,7 @@ add_executable(rope_tests
     test_manifest_schema_fixtures.cpp
     test_forecast_grid_bin.cpp
     test_mapped_forecast_grid.cpp
+    test_latent_state_bin.cpp
 )
 target_link_libraries(rope_tests
     PRIVATE Catch2::Catch2WithMain
@@ -75,6 +76,7 @@ if(TARGET rope_forecast)
         test_pipeline.cpp
         test_manifest_failures.cpp
         test_streaming_pipeline.cpp
+        test_restart_ic.cpp
     )
     target_link_libraries(rope_pipeline_tests
         PRIVATE Catch2::Catch2WithMain
