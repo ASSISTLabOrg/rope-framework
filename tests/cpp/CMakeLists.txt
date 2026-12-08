@@ -37,6 +37,7 @@ add_executable(rope_tests
     test_forecast_grid_bin.cpp
     test_mapped_forecast_grid.cpp
     test_latent_state_bin.cpp
+    test_ode_rollout.cpp
 )
 target_link_libraries(rope_tests
     PRIVATE Catch2::Catch2WithMain

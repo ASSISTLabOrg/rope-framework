@@ -197,3 +197,61 @@ TEST_CASE("Pipeline: default uncert_scale_factor (1.0, explicit) matches the imp
     CHECK(explicit_grid.density == baseline.density);
     CHECK(explicit_grid.uncertainty == baseline.uncertainty);
 }
+
+// Config for the mixed discrete + continuous (ODE) fixture: members 0-1 zero-Gemm, member 2 linear vector field.
+static rope::forecast::Config make_ode_config(bool uncertainty) {
+    auto cfg = make_test_config();
+    cfg.exported_dir        = fs::path(ROPE_FIXTURE_DIR) / "test_models_ode";
+    cfg.compute_uncertainty = uncertainty;
+    return cfg;
+}
+
+TEST_CASE("Pipeline: mixed discrete + continuous ensemble produces a valid ForecastGrid") {
+    auto pipe = rope::forecast::load(make_ode_config(true));
+    REQUIRE(pipe != nullptr);
+    auto grid = pipe->run(TEST_START, TEST_HORIZON);
+    CHECK(grid.H == TEST_H_LAT);
+    CHECK(static_cast<int>(grid.density.size())     == TEST_H_LAT * grid.shape.voxels());
+    CHECK(static_cast<int>(grid.uncertainty.size()) == TEST_H_LAT * grid.shape.voxels());
+    for (float d : grid.density)     CHECK(d > 0.0f);
+    for (float u : grid.uncertainty) CHECK(u >= 0.0f);
+}
+
+TEST_CASE("Pipeline: continuous member contributes to the fused latent trajectory") {
+    auto pipe = rope::forecast::load(make_ode_config(false));
+    std::vector<float> lat;
+    pipe->run(TEST_START, TEST_HORIZON, &lat);
+    const int K = pipe->latent_dim();
+    REQUIRE(static_cast<int>(lat.size()) == TEST_H_LAT * K);
+
+    for (int k = 0; k < K; ++k) CHECK(lat[k] == 0.0f);  // IC latents are zero
+    for (int t = 1; t < TEST_H_LAT; ++t) {
+        CHECK(lat[t * K] > 0.0f);  // discrete members output 0; only the ODE member can lift this
+        for (int k = 1; k < K; ++k)
+            CHECK(lat[t * K + k] == lat[t * K]);  // field is symmetric across latents
+    }
+}
+
+TEST_CASE("Pipeline: mixed ensemble run() is deterministic") {
+    auto pipe = rope::forecast::load(make_ode_config(true));
+    std::vector<float> l1, l2;
+    auto g1 = pipe->run(TEST_START, TEST_HORIZON, &l1);
+    auto g2 = pipe->run(TEST_START, TEST_HORIZON, &l2);
+    CHECK(l1 == l2);
+    CHECK(g1.density == g2.density);
+    CHECK(g1.uncertainty == g2.uncertainty);
+}
+
+TEST_CASE("Pipeline: mixed ensemble streaming output is chunk-size invariant") {
+    auto pipe = rope::forecast::load(make_ode_config(true));
+    auto whole = pipe->run(TEST_START, TEST_HORIZON);
+
+    std::vector<float> dens, unc;
+    pipe->run_streaming(TEST_START, TEST_HORIZON, 1,
+        [&](int, std::span<const std::int64_t>, std::span<const float> d, std::span<const float> u) {
+            dens.insert(dens.end(), d.begin(), d.end());
+            unc.insert(unc.end(), u.begin(), u.end());
+        }, nullptr);
+    CHECK(dens == whole.density);
+    CHECK(unc == whole.uncertainty);
+}

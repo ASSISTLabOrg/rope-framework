@@ -18,6 +18,86 @@ static std::string missing_field(const char* field, const std::string& path) {
            field + "' in " + path;
 }
 
+// Error text for an invalid base_model entry field.
+static std::string bad_member(const std::string& what, const std::string& path) {
+    return "ModelManifest::load: base_model entry " + what + " in " + path;
+}
+
+// Parses dynamics and, for continuous members, integrator/driver_interpolation/time_unit_hours/state_dim.
+static void parse_member_dynamics(const nlohmann::json& jbm, int schema_version,
+                                  int latent_dim, const std::string& ps,
+                                  BaseModelSpec& bm) {
+    static constexpr const char* CONTINUOUS_FIELDS[] = {
+        "integrator", "driver_interpolation", "time_unit_hours", "state_dim"};
+
+    std::string dyn = "discrete";
+    if (jbm.contains("dynamics")) {
+        if (!jbm["dynamics"].is_string())
+            throw std::runtime_error(bad_member("'dynamics' must be a string", ps));
+        dyn = jbm["dynamics"].get<std::string>();
+    }
+    if (schema_version < 2) {
+        if (jbm.contains("dynamics"))
+            throw std::runtime_error(bad_member("'dynamics' requires schema_version >= 2", ps));
+        for (const char* f : CONTINUOUS_FIELDS)
+            if (jbm.contains(f))
+                throw std::runtime_error(
+                    bad_member(std::string("'") + f + "' requires schema_version >= 2", ps));
+    }
+
+    if (dyn == "discrete") {
+        bm.dynamics = MemberDynamics::DISCRETE;
+        for (const char* f : CONTINUOUS_FIELDS)
+            if (jbm.contains(f))
+                throw std::runtime_error(
+                    bad_member(std::string("'") + f + "' is only valid for continuous members", ps));
+        return;
+    }
+    if (dyn != "continuous")
+        throw std::runtime_error(bad_member("has unknown dynamics '" + dyn + "'", ps));
+    bm.dynamics = MemberDynamics::CONTINUOUS;
+
+    if (!jbm.contains("integrator") || !jbm["integrator"].is_object())
+        throw std::runtime_error(bad_member("missing 'integrator'", ps));
+    const auto& ji = jbm["integrator"];
+    if (!ji.contains("method") || !ji["method"].is_string())
+        throw std::runtime_error(bad_member("missing 'integrator.method'", ps));
+    const std::string method = ji["method"].get<std::string>();
+    if      (method == "euler") bm.integrator.method = OdeMethod::EULER;
+    else if (method == "rk2")   bm.integrator.method = OdeMethod::RK2;
+    else if (method == "rk4")   bm.integrator.method = OdeMethod::RK4;
+    else throw std::runtime_error(bad_member("has unknown integrator.method '" + method + "'", ps));
+    if (!ji.contains("substeps") || !ji["substeps"].is_number_integer())
+        throw std::runtime_error(bad_member("missing 'integrator.substeps'", ps));
+    bm.integrator.substeps = ji["substeps"].get<int>();
+    if (bm.integrator.substeps < 1)
+        throw std::runtime_error(bad_member("'integrator.substeps' must be >= 1", ps));
+
+    if (!jbm.contains("driver_interpolation") || !jbm["driver_interpolation"].is_string())
+        throw std::runtime_error(bad_member("missing 'driver_interpolation'", ps));
+    const std::string interp = jbm["driver_interpolation"].get<std::string>();
+    if      (interp == "linear") bm.driver_interp = DriverInterp::LINEAR;
+    else if (interp == "hold")   bm.driver_interp = DriverInterp::HOLD;
+    else throw std::runtime_error(bad_member("has unknown driver_interpolation '" + interp + "'", ps));
+
+    if (!jbm.contains("time_unit_hours") || !jbm["time_unit_hours"].is_number())
+        throw std::runtime_error(bad_member("missing 'time_unit_hours'", ps));
+    bm.time_unit_hours = jbm["time_unit_hours"].get<double>();
+    if (!(bm.time_unit_hours > 0.0))
+        throw std::runtime_error(bad_member("'time_unit_hours' must be > 0", ps));
+
+    bm.state_dim = latent_dim;
+    if (jbm.contains("state_dim")) {
+        if (!jbm["state_dim"].is_number_integer())
+            throw std::runtime_error(bad_member("'state_dim' must be an integer", ps));
+        bm.state_dim = jbm["state_dim"].get<int>();
+    }
+    if (bm.state_dim < latent_dim)
+        throw std::runtime_error(bad_member(
+            "'state_dim' (" + std::to_string(bm.state_dim) + ") must be >= latent_dim (" +
+            std::to_string(latent_dim) + ")", ps));
+}
+
 ModelManifest ModelManifest::load(const std::filesystem::path& exported_dir) {
     auto path = exported_dir / "model_manifest.json";
 
@@ -50,7 +130,7 @@ ModelManifest ModelManifest::load(const std::filesystem::path& exported_dir) {
     if (!j.contains("schema_version") || !j["schema_version"].is_number_integer())
         throw std::runtime_error(missing_field("schema_version", ps));
     m.schema_version = j["schema_version"].get<int>();
-    if (m.schema_version != 1)
+    if (m.schema_version != 1 && m.schema_version != 2)
         throw std::runtime_error(
             "ModelManifest::load: unsupported schema_version " +
             std::to_string(m.schema_version) + " in " + ps);
@@ -278,6 +358,7 @@ ModelManifest ModelManifest::load(const std::filesystem::path& exported_dir) {
         bm.backend = jbm["backend"].get<std::string>();
         bm.architecture    = jbm.value("architecture", std::string{});
         bm.inter_op_threads = jbm.value("inter_op_threads", 1);
+        parse_member_dynamics(jbm, m.schema_version, m.latent_dim, ps, bm);
         spec.base_models.push_back(std::move(bm));
     }
 

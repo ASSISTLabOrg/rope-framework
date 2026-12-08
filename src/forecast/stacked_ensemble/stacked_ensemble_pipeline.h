@@ -54,8 +54,8 @@ private:
     std::vector<std::unique_ptr<IModel>>   base_models_;
     std::unique_ptr<EnsembleFuser>         meta_model_;
 
-    std::unique_ptr<IDecoder>          decoder_;
-    std::unique_ptr<IRolloutStrategy>  rollout_;
+    std::unique_ptr<IDecoder>                       decoder_;
+    std::vector<std::unique_ptr<IRolloutStrategy>>  rollouts_;  // one per base model
 
     // --- Constructor helpers ---
     // Selects the restart or manifest IC via select_ic_source().
@@ -63,9 +63,9 @@ private:
                          const std::filesystem::path& dir);
     // Opens driver data from cfg.driver_path or the driver cache.
     void load_sw_db(const Config& cfg);
-    // Loads the M base temporal models.
+    // Loads the M base models and builds each one's rollout strategy (sliding-window or ODE).
     void load_base_models(const Config& cfg, const io::ModelManifest& manifest,
-                           const std::filesystem::path& dir);
+                           const std::filesystem::path& dir, int D);
     // Loads the meta model wrapped in an EnsembleFuser.
     void load_meta_model(const Config& cfg, const io::ModelManifest& manifest,
                           const std::filesystem::path& dir, int D);

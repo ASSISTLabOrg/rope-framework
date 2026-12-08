@@ -3,6 +3,7 @@
 #include "backends/decoder_factory.h"
 #include "backends/ic_source_factory.h"
 #include "backends/runtime_compat.h"
+#include "ode_rollout.h"
 #include "sliding_window_rollout.h"
 #include "unscented_transform.h"
 
@@ -13,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <exception>
 #include <filesystem>
 #include <span>
 #include <stdexcept>
@@ -87,10 +89,8 @@ StackedEnsemblePipeline::StackedEnsemblePipeline(
     log_("Loading decoder\xe2\x80\xa6");
     decoder_ = make_decoder(dir, manifest, cfg);
     load_sw_db(cfg);
-    load_base_models(cfg, manifest, dir);
+    load_base_models(cfg, manifest, dir, D);
     load_meta_model(cfg, manifest, dir, D);
-
-    rollout_ = std::make_unique<SlidingWindowRollout>(K_, S_, D);
 
     log_("Pipeline loaded.  total_dim=" + std::to_string(D) +
          "  driver_dim=" + std::to_string(dd) +
@@ -130,11 +130,13 @@ void StackedEnsemblePipeline::load_sw_db(const Config& cfg) {
 }
 
 void StackedEnsemblePipeline::load_base_models(
-    const Config& cfg, const io::ModelManifest& manifest, const fs::path& dir)
+    const Config& cfg, const io::ModelManifest& manifest, const fs::path& dir, int D)
 {
     const auto& spec = *manifest.stacked_ensemble;
     log_("Loading " + std::to_string(M_) + " base models\xe2\x80\xa6");
     base_models_.reserve(M_);
+    rollouts_.reserve(M_);
+    int n_continuous = 0;
     for (const auto& bm : spec.base_models) {
         base_models_.push_back(
             make_model((dir / bm.file).string(),
@@ -142,7 +144,16 @@ void StackedEnsemblePipeline::load_base_models(
                        cfg.intra_threads_base,
                        bm.inter_op_threads,
                        false, "cpu"));
+        if (bm.dynamics == io::MemberDynamics::CONTINUOUS) {
+            rollouts_.push_back(make_ode_rollout(bm, K_, S_, D));
+            ++n_continuous;
+        } else {
+            rollouts_.push_back(std::make_unique<SlidingWindowRollout>(K_, S_, D));
+        }
     }
+    if (n_continuous > 0)
+        log_("  " + std::to_string(n_continuous) + " of " + std::to_string(M_) +
+             " base models are continuous-time");
 }
 
 void StackedEnsemblePipeline::load_meta_model(
@@ -231,14 +242,21 @@ std::vector<float> StackedEnsemblePipeline::run_base_rollout(
     const int T = H;
 
     std::vector<float> base_latents(static_cast<size_t>(M) * T * K, 0.0f);
+    std::vector<std::exception_ptr> errors(M);
 
 #ifdef ROPE_USE_OPENMP
     #pragma omp parallel for schedule(dynamic)
 #endif
     for (int m = 0; m < M; ++m) {
-        float* out = base_latents.data() + m * T * K;
-        rollout_->run(*base_models_[m], x_chunk.data(), H, out);
+        try {
+            float* out = base_latents.data() + static_cast<size_t>(m) * T * K;
+            rollouts_[m]->run(*base_models_[m], x_chunk.data(), H, out);
+        } catch (...) {
+            errors[m] = std::current_exception();
+        }
     }
+    for (const auto& e : errors)
+        if (e) std::rethrow_exception(e);
     return base_latents;
 }
 

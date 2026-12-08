@@ -51,10 +51,11 @@ Load stats_ts.bin         → FeatureNormalizer (K, D, driver_dim)
 select_ic_source()         → restart_path set: RestartICSource (LatentStateBin; kind/latent_dim/fingerprint checked)
                              else: make_ic_source(ic.kind) → ICTable (bilinear + nearest-neighbour)
 Resolve driver data       → SpaceWeatherDB::from_file(driver_path or cache)
-Load M base models        → vector<IModel>
+Load M base models        → vector<IModel> + one IRolloutStrategy each
 Load meta_model.onnx      → EnsembleFuser
 Load decoder               → IDecoder (make_decoder(); today always a CoaeDecoder wrapping one or more stages)
-Construct SlidingWindowRollout
+  discrete member          → SlidingWindowRollout
+  continuous member        → make_ode_rollout() → ExplicitRkRollout<Tableau, DriverInterp>
 ```
 
 Driver data resolution: explicit `driver_path` → `DriverCacheManager::get_path(source)` → error. See [driver-system.md](driver-system.md).
@@ -104,7 +105,7 @@ Each window is the previous shifted by one timestep, with:
 base_latents_norm (M, H, K) — H normalized predictions per model
 ```
 
-Each base model runs `SlidingWindowRollout::run(model, x_chunk, H, out)` independently. OpenMP parallelizes across models.
+Each base model runs its own `IRolloutStrategy::run(model, x_chunk, H, out)` independently. OpenMP parallelizes across models; a member's exception is captured and rethrown after the loop.
 
 Rollout loop (`t = 1..H`):
 1. Feed `inp (S, D)` → model → `pred (K)`  [normalized latent]
@@ -114,6 +115,19 @@ Rollout loop (`t = 1..H`):
 `x_chunk[t]`'s last row is `fcast_rows[t]` (hour `t`) — the same hour as `pred`, so the appended row is internally consistent (state and driver both describe hour `t`). `x_chunk[H]` (built from `fcast_rows[H]`) is never read by the rollout: the last slide happens at `t = H-1` and reads `x_chunk[H-1]`.
 
 `try_infer_into()` on ONNX models binds I/O buffers once per rollout to avoid per-step allocation.
+
+Continuous members (`ExplicitRkRollout`, hour `t-1 → t`):
+
+| Step | Action |
+|---|---|
+| Init | `y ← [x_chunk[0] last-row latent, 0…]` (length `state_dim`) |
+| Drivers | `u0 = x_chunk[t-1]`, `u1 = x_chunk[t]` last-row drivers; stage at fraction `s` uses `hold: u0` or `linear: (1-s)·u0 + s·u1` |
+| Substeps | `n` fixed RK steps of `h = 1/(time_unit_hours·n)` model units |
+| Check | Non-finite `y` throws |
+| Store | `out[(t-1)*K] ← y[0:K]` |
+
+- `linear` reads `x_chunk[H]`'s drivers for the last hour.
+- First call per rollout uses `infer()` to validate the output width; later calls use `try_infer_into()`.
 
 ### Step 5: Meta model fusion
 
@@ -182,7 +196,7 @@ Reference model (`K=10`, 72×36×45 grid): ~19.6 MB/chunk-hour with uncertainty 
 | Public interface | `include/rope/forecast/pipeline.h`, `src/forecast/pipeline.cpp` |
 | Kind dispatch | `src/forecast/pipeline_registry.h/.cpp` |
 | Pipeline implementation | `src/forecast/stacked_ensemble/stacked_ensemble_pipeline.h/.cpp` |
-| Rollout strategy | `src/forecast/stacked_ensemble/rollout_strategy.h`, `src/forecast/stacked_ensemble/sliding_window_rollout.h` |
+| Rollout strategy | `src/forecast/stacked_ensemble/rollout_strategy.h`, `src/forecast/stacked_ensemble/sliding_window_rollout.h`, `src/forecast/stacked_ensemble/ode_rollout.h` |
 | Ensemble fuser | `src/forecast/stacked_ensemble/ensemble_fuser.h` |
 | Unscented Transform | `src/forecast/stacked_ensemble/unscented_transform.h/.cpp` |
 | Model interface | `src/forecast/backends/model_interface.h` |

@@ -23,6 +23,10 @@ With --split-alt ALT (must accompany --m or standalone):
     stats_cae_lo.bin, stats_cae_hi.bin — identity stats for each stage
   model_manifest.json is written with two decoder entries.
 
+With --ode-members N (requires --out-dir):
+  The last N of the --m members become continuous-time members (schema_version 2):
+  linear vector field dz/dt = -ODE_A*z + ODE_B*u_f10 integrated with rk4, hold, 4 substeps.
+
 With --out-dir DIR:
   Write model artifacts to DIR instead of tests/fixtures/test_models/.
   Also writes model_manifest.json and ic_table.csv in DIR.
@@ -31,7 +35,7 @@ With --out-dir DIR:
 Run locally:
     pip install onnx
     pip install torch --index-url https://download.pytorch.org/whl/cpu
-    python tests/gen_fixtures.py [--m N] [--split-alt ALT] [--out-dir DIR]
+    python tests/gen_fixtures.py [--m N] [--split-alt ALT] [--ode-members N] [--out-dir DIR]
 """
 
 import argparse
@@ -52,6 +56,9 @@ DEFAULT_M = 15
 K         = 10  # latent_dim
 S         = 3   # seq_len
 D         = 16  # K + driver_dim(6)
+DD        = D - K
+ODE_A     = 0.5    # decay rate per model time unit
+ODE_B     = 0.001  # coupling to normalized f10
 
 parser = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -59,6 +66,8 @@ parser.add_argument("--m",         type=int,  default=DEFAULT_M,
                     help=f"Number of base models (default {DEFAULT_M})")
 parser.add_argument("--split-alt", type=int,  default=None,
                     help="Altitude index to split decoders at (generates two decoder stages)")
+parser.add_argument("--ode-members", type=int, default=0,
+                    help="Number of trailing members that are continuous-time (needs --out-dir)")
 parser.add_argument("--out-dir",   type=Path, default=None,
                     help="Output directory (default: tests/fixtures/test_models/)")
 args = parser.parse_args()
@@ -67,6 +76,14 @@ M         = args.m
 SPLIT_ALT = args.split_alt
 OUT_DIR   = args.out_dir if args.out_dir else FIXTURES / "test_models"
 IS_CUSTOM = args.out_dir is not None
+N_ODE     = args.ode_members
+
+if not (0 <= N_ODE <= M):
+    print(f"ERROR: --ode-members must be in [0, {M}], got {N_ODE}", file=sys.stderr)
+    sys.exit(1)
+if N_ODE and not IS_CUSTOM:
+    print("ERROR: --ode-members requires --out-dir", file=sys.stderr)
+    sys.exit(1)
 
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 FIXTURES.mkdir(parents=True, exist_ok=True)
@@ -161,6 +178,24 @@ def _gemm_zero(name, in_shape, out_dim):
     return m
 
 
+def _linear_vector_field(name, state_dim=K):
+    """ONNX [B, state_dim+DD] -> [B, state_dim]: dz/dt = -ODE_A*z + ODE_B*u[0]."""
+    W = np.zeros((state_dim + DD, state_dim), dtype=np.float32)
+    W[:state_dim, :state_dim] = -ODE_A * np.eye(state_dim, dtype=np.float32)
+    W[state_dim, :] = ODE_B
+    Wt = numpy_helper.from_array(W, name="W")
+    bt = numpy_helper.from_array(np.zeros(state_dim, dtype=np.float32), name="b")
+    graph = helper.make_graph(
+        [helper.make_node("Gemm", ["input", "W", "b"], ["output"])], name,
+        [helper.make_tensor_value_info("input",  TensorProto.FLOAT, ["B", state_dim + DD])],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, ["B", state_dim])],
+        initializer=[Wt, bt],
+    )
+    m = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+    onnx.checker.check_model(m)
+    return m
+
+
 def _meta_inner(m_models):
     W  = numpy_helper.from_array(
         np.full((S * D, m_models), fill_value=1.0 / m_models, dtype=np.float32), name="W_meta")
@@ -206,10 +241,15 @@ def _decoder_onnx(n_alt=GRID_ALT, fill_value=0.0):
 
 
 print(f"Writing {M} base ONNX models …")
+def is_ode(i):
+    """Whether member i is one of the trailing --ode-members continuous members."""
+    return i >= M - N_ODE
+
 for i in range(M):
     name = f"base_model_{i:02d}.onnx"
-    onnx.save(_gemm_zero(f"base_{i:02d}", in_shape=[1, S, D], out_dim=K),
-              str(OUT_DIR / name))
+    model = (_linear_vector_field(f"ode_{i:02d}") if is_ode(i)
+             else _gemm_zero(f"base_{i:02d}", in_shape=[1, S, D], out_dim=K))
+    onnx.save(model, str(OUT_DIR / name))
 
 print("Writing meta_model.onnx …")
 onnx.save(_meta_inner(M), str(OUT_DIR / "meta_model.onnx"))
@@ -256,11 +296,22 @@ def arch_for(i, m_count):
 if IS_CUSTOM:
     base_models = []
     for i in range(M):
-        arch = arch_for(i, M)
+        if is_ode(i):
+            base_models.append({
+                "dynamics": "continuous",
+                "file": f"base_model_{i:02d}.onnx",
+                "backend": "onnx",
+                "architecture": "neural_ode",
+                "inter_op_threads": 1,
+                "integrator": {"method": "rk4", "substeps": 4},
+                "driver_interpolation": "hold",
+                "time_unit_hours": 1.0,
+            })
+            continue
         base_models.append({
             "file": f"base_model_{i:02d}.onnx",
             "backend": "onnx",
-            "architecture": arch,
+            "architecture": arch_for(i, M),
             "inter_op_threads": 1,
         })
 
@@ -295,7 +346,7 @@ if IS_CUSTOM:
         runtime_reqs["libtorch"] = "2.7"
 
     manifest = {
-        "schema_version": 1,
+        "schema_version": 2 if N_ODE else 1,
         "kind": "stacked_ensemble",
         "runtime_requirements": runtime_reqs,
         "latent_dim": K,
