@@ -5,7 +5,7 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
-#include "../../src/forecast/backends/ic_source_factory.h"
+#include "backends/ic/ic_source_factory.h"
 
 TEST_CASE("known_ic_kinds() exactly matches stable entries in rope-registry/ic_kinds.json") {
     std::string ic_kinds_path = std::string(ROPE_REGISTRY_DIR) + "/ic_kinds.json";

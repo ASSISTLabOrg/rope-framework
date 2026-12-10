@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-#include "backends/model_interface.h"
+#include "backends/models/model_interface.h"
 
 namespace rope::forecast {
 
@@ -24,8 +24,7 @@ public:
         , coeff_level_(coeff_level)
     {}
 
-    // x_chunk_slice: (T, S, D) flat — the feature sequence slice for time T.
-    // all_preds:     (M, T, K) flat — base-model latent predictions.
+    // Fuses all_preds (M, T, K) with meta-model weights computed from x_chunk_slice (T, S, D).
     FusionResult fuse(const float* x_chunk_slice, int T,
                       const float* all_preds) const {
         std::vector<float>   inner_in(x_chunk_slice,

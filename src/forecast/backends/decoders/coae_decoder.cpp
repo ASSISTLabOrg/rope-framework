@@ -1,6 +1,6 @@
-#include "coae_decoder.h"
+#include "backends/decoders/coae_decoder.h"
 
-#include "grid_stitch.h"
+#include "backends/decoders/grid_stitch.h"
 
 #include <algorithm>
 #include <stdexcept>

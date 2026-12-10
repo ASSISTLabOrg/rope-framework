@@ -13,15 +13,17 @@
 #  include <dnnl_provider_options.h>
 #endif
 
-#include "model_interface.h"
+#include "backends/models/model_interface.h"
 
 namespace rope::forecast {
 
 namespace detail {
+// Process-wide ORT environment shared by every OnnxModel.
 inline Ort::Env& ort_env() {
     static Ort::Env env(ORT_LOGGING_LEVEL_ERROR, "rope_forecast");
     return env;
 }
+// CPU memory descriptor for tensors over caller-owned buffers.
 inline Ort::MemoryInfo& cpu_mem_info() {
     static Ort::MemoryInfo mi = Ort::MemoryInfo::CreateCpu(
         OrtArenaAllocator, OrtMemTypeDefault);
@@ -141,6 +143,7 @@ public:
     const std::string& name() const override { return name_; }
 
 private:
+    // Element count of a tensor shape.
     static size_t numel(const std::vector<int64_t>& shape) {
         size_t n = 1;
         for (auto d : shape) n *= static_cast<size_t>(d);

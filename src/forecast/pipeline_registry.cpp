@@ -1,5 +1,5 @@
 #include "pipeline_registry.h"
-#include "stacked_ensemble/stacked_ensemble_pipeline.h"
+#include "pipelines/stacked_ensemble/stacked_ensemble_pipeline.h"
 #include <stdexcept>
 
 namespace rope::forecast {

@@ -65,8 +65,8 @@ FetchContent_Declare(
 )
 FetchContent_Declare(
     rope_registry
-    URL      https://github.com/AssistLabOrg/rope-registry/archive/refs/tags/v0.7.tar.gz
-    URL_HASH SHA256=20ede527b6c59210ffc2369d7604773f279714d08c7690acac7c5cf001db40e9
+    URL      https://github.com/AssistLabOrg/rope-registry/archive/refs/tags/v0.8.tar.gz
+    URL_HASH SHA256=659ceee4b970a751d35ec654689be517d9179e967442af5008983f5268d7c58e
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
 FetchContent_MakeAvailable(nlohmann_json CLI11 rope_registry)
@@ -227,13 +227,14 @@ if(ORT_INC AND ORT_LIB)
         src/forecast/pipeline.cpp
         src/forecast/pipeline_registry.cpp
         src/forecast/config_builder.cpp
-        src/forecast/backends/runtime_compat.cpp
-        src/forecast/backends/model_factory.cpp
-        src/forecast/backends/ic_source_factory.cpp
-        src/forecast/backends/decoder_factory.cpp
-        src/forecast/backends/coae_decoder.cpp
-        src/forecast/stacked_ensemble/stacked_ensemble_pipeline.cpp
-        src/forecast/stacked_ensemble/unscented_transform.cpp
+        src/forecast/backends/models/runtime_compat.cpp
+        src/forecast/backends/models/model_factory.cpp
+        src/forecast/backends/ic/ic_source_factory.cpp
+        src/forecast/backends/decoders/decoder_factory.cpp
+        src/forecast/backends/decoders/coae_decoder.cpp
+        src/forecast/pipelines/stacked_ensemble/stacked_ensemble_pipeline.cpp
+        src/forecast/backends/transforms/unscented_transform.cpp
+        src/forecast/backends/rollout/rollout_factory.cpp
     )
     target_include_directories(rope_forecast
         PUBLIC  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -245,6 +246,7 @@ if(ORT_INC AND ORT_LIB)
                 rope_io
         PRIVATE ${ORT_LIB}
                 rope_net
+                nlohmann_json::nlohmann_json
     )
     if(Torch_FOUND)
         target_link_libraries(rope_forecast PRIVATE ${TORCH_LIBRARIES})

@@ -1,7 +1,7 @@
 #pragma once
 // IICSource backed by a saved io::LatentState (runtime restart; never a manifest ic.kind).
 
-#include "ic_source.h"
+#include "backends/ic/ic_source.h"
 #include "rope/core/datetime.h"
 #include "rope/io/latent_state_bin.h"
 

@@ -8,7 +8,7 @@
 
 #include "rope/core/types.h"
 #include "rope/io/stats.h"
-#include "model_interface.h"
+#include "backends/models/model_interface.h"
 
 namespace rope::forecast {
 
@@ -26,6 +26,7 @@ public:
         , stage_voxels_(n_lst * n_lat * n_alt)
     {}
 
+    // Decodes H latents of width K to this stage's density voxels, batched by decode_batch_size.
     std::vector<float> decode(std::span<const float> latents, int H, int K) {
         assert(static_cast<int>(latents.size()) == H * K);
 

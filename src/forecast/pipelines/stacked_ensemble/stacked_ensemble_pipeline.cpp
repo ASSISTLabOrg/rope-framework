@@ -1,11 +1,10 @@
-#include "stacked_ensemble_pipeline.h"
+#include "pipelines/stacked_ensemble/stacked_ensemble_pipeline.h"
 
-#include "backends/decoder_factory.h"
-#include "backends/ic_source_factory.h"
-#include "backends/runtime_compat.h"
-#include "ode_rollout.h"
-#include "sliding_window_rollout.h"
-#include "unscented_transform.h"
+#include "backends/decoders/decoder_factory.h"
+#include "backends/ic/ic_source_factory.h"
+#include "backends/models/runtime_compat.h"
+#include "backends/rollout/rollout_factory.h"
+#include "backends/transforms/unscented_transform.h"
 
 #include "rope/io/driver_bin.h"
 #include "rope/io/driver_cache.h"
@@ -48,9 +47,7 @@ static ModelBackend parse_backend(const std::string& s) {
         "StackedEnsemblePipeline: backend '" + s + "' is not compiled in");
 }
 
-// ---------------------------------------------------------------------------
-// Constructor
-// ---------------------------------------------------------------------------
+// --- Constructor ---
 
 StackedEnsemblePipeline::StackedEnsemblePipeline(
     const Config& cfg, const io::ModelManifest& manifest)
@@ -98,9 +95,7 @@ StackedEnsemblePipeline::StackedEnsemblePipeline(
          "  uncertainty=" + (compute_uncertainty_ ? "on" : "off"));
 }
 
-// ---------------------------------------------------------------------------
-// Constructor helpers
-// ---------------------------------------------------------------------------
+// --- Constructor helpers ---
 
 void StackedEnsemblePipeline::load_ic_source(
     const Config& cfg, const io::ModelManifest& manifest, const fs::path& dir)
@@ -134,9 +129,11 @@ void StackedEnsemblePipeline::load_base_models(
 {
     const auto& spec = *manifest.stacked_ensemble;
     log_("Loading " + std::to_string(M_) + " base models\xe2\x80\xa6");
-    base_models_.reserve(M_);
     rollouts_.reserve(M_);
-    int n_continuous = 0;
+    for (int i = 0; i < M_; ++i)
+        rollouts_.push_back(make_rollout(spec.base_models[i], i, K_, S_, D));
+
+    base_models_.reserve(M_);
     for (const auto& bm : spec.base_models) {
         base_models_.push_back(
             make_model((dir / bm.file).string(),
@@ -144,16 +141,7 @@ void StackedEnsemblePipeline::load_base_models(
                        cfg.intra_threads_base,
                        bm.inter_op_threads,
                        false, "cpu"));
-        if (bm.dynamics == io::MemberDynamics::CONTINUOUS) {
-            rollouts_.push_back(make_ode_rollout(bm, K_, S_, D));
-            ++n_continuous;
-        } else {
-            rollouts_.push_back(std::make_unique<SlidingWindowRollout>(K_, S_, D));
-        }
     }
-    if (n_continuous > 0)
-        log_("  " + std::to_string(n_continuous) + " of " + std::to_string(M_) +
-             " base models are continuous-time");
 }
 
 void StackedEnsemblePipeline::load_meta_model(
@@ -174,9 +162,7 @@ void StackedEnsemblePipeline::load_meta_model(
         K_, S_, D, M_);
 }
 
-// ---------------------------------------------------------------------------
-// Sequence building (formerly SequenceBuilder)
-// ---------------------------------------------------------------------------
+// --- Sequence building (formerly SequenceBuilder) ---
 
 std::vector<float> StackedEnsemblePipeline::build_X_init_norm(
     const std::vector<io::DriverRow>& hist_rows) const
@@ -230,9 +216,7 @@ std::vector<float> StackedEnsemblePipeline::build_x_chunk(
     return chunk;
 }
 
-// ---------------------------------------------------------------------------
-// run() phases
-// ---------------------------------------------------------------------------
+// --- run() phases ---
 
 std::vector<float> StackedEnsemblePipeline::run_base_rollout(
     const std::vector<float>& x_chunk, int H)

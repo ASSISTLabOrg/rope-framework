@@ -23,62 +23,51 @@ static std::string bad_member(const std::string& what, const std::string& path) 
     return "ModelManifest::load: base_model entry " + what + " in " + path;
 }
 
-// Parses dynamics and, for continuous members, integrator/driver_interpolation/time_unit_hours/state_dim.
+// Parses a member's model contract (dynamics, time_unit_hours, state_dim) and its rollout block.
 static void parse_member_dynamics(const nlohmann::json& jbm, int schema_version,
                                   int latent_dim, const std::string& ps,
                                   BaseModelSpec& bm) {
-    static constexpr const char* CONTINUOUS_FIELDS[] = {
-        "integrator", "driver_interpolation", "time_unit_hours", "state_dim"};
+    static constexpr const char* V2_FIELDS[] = {
+        "dynamics", "rollout", "time_unit_hours", "state_dim"};
 
-    std::string dyn = "discrete";
-    if (jbm.contains("dynamics")) {
-        if (!jbm["dynamics"].is_string())
-            throw std::runtime_error(bad_member("'dynamics' must be a string", ps));
-        dyn = jbm["dynamics"].get<std::string>();
-    }
     if (schema_version < 2) {
-        if (jbm.contains("dynamics"))
-            throw std::runtime_error(bad_member("'dynamics' requires schema_version >= 2", ps));
-        for (const char* f : CONTINUOUS_FIELDS)
+        for (const char* f : V2_FIELDS)
             if (jbm.contains(f))
                 throw std::runtime_error(
                     bad_member(std::string("'") + f + "' requires schema_version >= 2", ps));
+        bm.dynamics            = MemberDynamics::DISCRETE;
+        bm.rollout_kind        = "sliding_window";
+        bm.rollout_params_json = "{}";
+        return;
     }
 
-    if (dyn == "discrete") {
-        bm.dynamics = MemberDynamics::DISCRETE;
-        for (const char* f : CONTINUOUS_FIELDS)
+    if (!jbm.contains("dynamics") || !jbm["dynamics"].is_string())
+        throw std::runtime_error(bad_member("missing 'dynamics'", ps));
+    const std::string dyn = jbm["dynamics"].get<std::string>();
+    if      (dyn == "discrete")   bm.dynamics = MemberDynamics::DISCRETE;
+    else if (dyn == "continuous") bm.dynamics = MemberDynamics::CONTINUOUS;
+    else throw std::runtime_error(bad_member("has unknown dynamics '" + dyn + "'", ps));
+
+    if (!jbm.contains("rollout") || !jbm["rollout"].is_object())
+        throw std::runtime_error(bad_member("missing 'rollout'", ps));
+    const auto& jr = jbm["rollout"];
+    if (!jr.contains("kind") || !jr["kind"].is_string() || jr["kind"].get<std::string>().empty())
+        throw std::runtime_error(bad_member("missing 'rollout.kind'", ps));
+    if (!jr.contains("params") || !jr["params"].is_object())
+        throw std::runtime_error(bad_member("missing 'rollout.params'", ps));
+    for (const auto& [key, _] : jr.items())
+        if (key != "kind" && key != "params")
+            throw std::runtime_error(bad_member("rollout has unknown key '" + key + "'", ps));
+    bm.rollout_kind        = jr["kind"].get<std::string>();
+    bm.rollout_params_json = jr["params"].dump();
+
+    if (bm.dynamics == MemberDynamics::DISCRETE) {
+        for (const char* f : {"time_unit_hours", "state_dim"})
             if (jbm.contains(f))
                 throw std::runtime_error(
                     bad_member(std::string("'") + f + "' is only valid for continuous members", ps));
         return;
     }
-    if (dyn != "continuous")
-        throw std::runtime_error(bad_member("has unknown dynamics '" + dyn + "'", ps));
-    bm.dynamics = MemberDynamics::CONTINUOUS;
-
-    if (!jbm.contains("integrator") || !jbm["integrator"].is_object())
-        throw std::runtime_error(bad_member("missing 'integrator'", ps));
-    const auto& ji = jbm["integrator"];
-    if (!ji.contains("method") || !ji["method"].is_string())
-        throw std::runtime_error(bad_member("missing 'integrator.method'", ps));
-    const std::string method = ji["method"].get<std::string>();
-    if      (method == "euler") bm.integrator.method = OdeMethod::EULER;
-    else if (method == "rk2")   bm.integrator.method = OdeMethod::RK2;
-    else if (method == "rk4")   bm.integrator.method = OdeMethod::RK4;
-    else throw std::runtime_error(bad_member("has unknown integrator.method '" + method + "'", ps));
-    if (!ji.contains("substeps") || !ji["substeps"].is_number_integer())
-        throw std::runtime_error(bad_member("missing 'integrator.substeps'", ps));
-    bm.integrator.substeps = ji["substeps"].get<int>();
-    if (bm.integrator.substeps < 1)
-        throw std::runtime_error(bad_member("'integrator.substeps' must be >= 1", ps));
-
-    if (!jbm.contains("driver_interpolation") || !jbm["driver_interpolation"].is_string())
-        throw std::runtime_error(bad_member("missing 'driver_interpolation'", ps));
-    const std::string interp = jbm["driver_interpolation"].get<std::string>();
-    if      (interp == "linear") bm.driver_interp = DriverInterp::LINEAR;
-    else if (interp == "hold")   bm.driver_interp = DriverInterp::HOLD;
-    else throw std::runtime_error(bad_member("has unknown driver_interpolation '" + interp + "'", ps));
 
     if (!jbm.contains("time_unit_hours") || !jbm["time_unit_hours"].is_number())
         throw std::runtime_error(bad_member("missing 'time_unit_hours'", ps));

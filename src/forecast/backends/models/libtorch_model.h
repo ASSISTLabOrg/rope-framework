@@ -1,8 +1,5 @@
 #pragma once
-// libtorch_model.h — TorchScript backend for the forecast pipeline.
-//
-// Include only in model_factory.cpp (single inclusion point for heavy headers).
-// Device strings follow PyTorch conventions: "cpu", "cuda", "cuda:0", etc.
+// TorchScript IModel backend; include only from model_factory.cpp; device strings follow PyTorch ("cpu", "cuda:0").
 
 #include <stdexcept>
 #include <string>
@@ -12,7 +9,7 @@
 #include <torch/script.h>
 #include <torch/utils.h>
 
-#include "model_interface.h"
+#include "backends/models/model_interface.h"
 
 namespace rope::forecast {
 
@@ -41,6 +38,7 @@ public:
         module_.eval();
     }
 
+    // Allocating TorchScript forward pass; see IModel::infer.
     std::vector<float> infer(
         const std::vector<float>&   input,
         const std::vector<int64_t>& input_shape,

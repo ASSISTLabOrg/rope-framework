@@ -10,10 +10,7 @@ struct UnscentedResult {
     int N_SIG;
 };
 
-// Compute sigma points for the Unscented Transform (α=1, β=2, κ=0 → λ=0, c=K).
-// mu_lat:       (H_lat, K) — mean latent trajectory
-// base_latents: (M, T, K)  — denormed base-model predictions (T = H_lat − 1)
-// init_lat:     (K)        — IC latent at t=0
+// UT sigma points (α=1, β=2, κ=0) from mu_lat (H_lat, K), denormed base_latents (M, H_lat-1, K), and init_lat (K).
 UnscentedResult ut_sigma_points(
     const std::vector<float>& mu_lat,
     const std::vector<float>& base_latents,

@@ -2,6 +2,8 @@
 #include "rope/io/model_manifest.h"
 #include "rope/core/types.h"
 
+#include <nlohmann/json.hpp>
+
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -614,28 +616,39 @@ TEST_CASE("ModelManifest: non-numeric uncert_scale_factor throws") {
 }
 
 // -------------------------------------------------------------------
-// Continuous-time (ODE) members — schema_version 2
+// schema_version 2 — explicit dynamics + rollout block per member
 // -------------------------------------------------------------------
 
-// A well-formed continuous member entry (rk4, hold, 4 substeps).
-static const char* ODE_MEMBER = R"({ "dynamics": "continuous", "file": "base_model_03.onnx", "backend": "onnx",
+// A well-formed continuous member entry with an explicit_rk rollout.
+static const char* ODE_MEMBER = R"({ "file": "base_model_03.onnx", "backend": "onnx",
   "architecture": "neural_ode", "inter_op_threads": 1,
-  "integrator": { "method": "rk4", "substeps": 4 },
-  "driver_interpolation": "hold", "time_unit_hours": 1.0 })";
+  "dynamics": "continuous", "time_unit_hours": 1.0,
+  "rollout": { "kind": "explicit_rk", "params": { "method": "rk4", "substeps": 4, "driver_interpolation": "hold" } } })";
 
-// VALID_3BM with the given schema_version and one extra base_models entry appended.
-static std::string with_member(int schema_version, const std::string& member) {
+// The v2 form of a discrete member's dynamics + rollout fields.
+static const char* DISCRETE_V2 = R"("dynamics": "discrete", "rollout": { "kind": "sliding_window", "params": {} })";
+
+// VALID_3BM at the given schema_version, existing members optionally upgraded to v2 form, with `member` appended.
+static std::string with_member(int schema_version, const std::string& member, bool upgrade_existing = true) {
     std::string s = VALID_3BM;
     const std::string ver = "\"schema_version\": 1";
     s.replace(s.find(ver), ver.size(), "\"schema_version\": " + std::to_string(schema_version));
-    const std::string last = R"("architecture": "transformer", "inter_op_threads": 2 })";
-    const auto pos = s.find(last);
+    if (upgrade_existing) {
+        for (const std::string& tail : {std::string(R"("inter_op_threads": 1 })"), std::string(R"("inter_op_threads": 2 })")}) {
+            for (auto pos = s.find(tail); pos != std::string::npos; pos = s.find(tail, pos + 1)) {
+                const std::string repl = tail.substr(0, tail.size() - 1) + ", " + DISCRETE_V2 + " }";
+                s.replace(pos, tail.size(), repl);
+                pos += repl.size() - 1;
+            }
+        }
+    }
+    const auto pos = s.find("\n    ],\n    \"meta_model\"");
     REQUIRE(pos != std::string::npos);
-    s.insert(pos + last.size(), ",\n      " + member);
+    if (!member.empty()) s.insert(pos, ",\n      " + member);
     return s;
 }
 
-// ODE_MEMBER with `field` replaced by `replacement` (empty replacement deletes the key/value text).
+// ODE_MEMBER with `field` replaced by `replacement` (empty replacement deletes it).
 static std::string ode_member_with(const std::string& field, const std::string& replacement) {
     std::string s = ODE_MEMBER;
     const auto pos = s.find(field);
@@ -644,69 +657,77 @@ static std::string ode_member_with(const std::string& field, const std::string& 
     return s;
 }
 
-TEST_CASE("ModelManifest: schema_version 2 parses a continuous member") {
-    auto m = ModelManifest::load(write_manifest(with_member(2, ODE_MEMBER), "rope_mtest_ode_ok"));
+TEST_CASE("ModelManifest: v1 members imply discrete + sliding_window") {
+    auto m = ModelManifest::load(write_manifest(VALID_3BM, "rope_mtest_v1_implicit"));
+    for (const auto& bm : m.stacked_ensemble->base_models) {
+        CHECK(bm.dynamics == rope::io::MemberDynamics::DISCRETE);
+        CHECK(bm.rollout_kind == "sliding_window");
+        CHECK(bm.rollout_params_json == "{}");
+    }
+}
+
+TEST_CASE("ModelManifest: schema_version 2 parses mixed discrete + continuous members") {
+    auto m = ModelManifest::load(write_manifest(with_member(2, ODE_MEMBER), "rope_mtest_v2_mixed"));
     const auto& bms = m.stacked_ensemble->base_models;
     REQUIRE(bms.size() == 4);
     CHECK(m.schema_version == 2);
     CHECK(bms[0].dynamics == rope::io::MemberDynamics::DISCRETE);
+    CHECK(bms[0].rollout_kind == "sliding_window");
     CHECK(bms[3].dynamics == rope::io::MemberDynamics::CONTINUOUS);
-    CHECK(bms[3].integrator.method == rope::io::OdeMethod::RK4);
-    CHECK(bms[3].integrator.substeps == 4);
-    CHECK(bms[3].driver_interp == rope::io::DriverInterp::HOLD);
+    CHECK(bms[3].rollout_kind == "explicit_rk");
+    CHECK(nlohmann::json::parse(bms[3].rollout_params_json) ==
+          nlohmann::json::parse(R"({"method":"rk4","substeps":4,"driver_interpolation":"hold"})"));
     CHECK(bms[3].time_unit_hours == 1.0);
     CHECK(bms[3].state_dim == 10);
 }
 
 TEST_CASE("ModelManifest: continuous member honours an augmented state_dim") {
     auto member = ode_member_with(R"("time_unit_hours": 1.0)", R"("time_unit_hours": 24.0, "state_dim": 12)");
-    auto m = ModelManifest::load(write_manifest(with_member(2, member), "rope_mtest_ode_aug"));
+    auto m = ModelManifest::load(write_manifest(with_member(2, member), "rope_mtest_v2_aug"));
     CHECK(m.stacked_ensemble->base_models[3].state_dim == 12);
     CHECK(m.stacked_ensemble->base_models[3].time_unit_hours == 24.0);
 }
 
-TEST_CASE("ModelManifest: schema_version 2 without continuous members still parses") {
-    std::string s = VALID_3BM;
-    s.replace(s.find("\"schema_version\": 1"), 19, "\"schema_version\": 2");
-    CHECK_NOTHROW(ModelManifest::load(write_manifest(s, "rope_mtest_v2_plain")));
+TEST_CASE("ModelManifest: io does not validate rollout kind or params (deferred to make_rollout)") {
+    auto member = ode_member_with(R"("kind": "explicit_rk")", R"("kind": "dopri5")");
+    CHECK_NOTHROW(ModelManifest::load(write_manifest(with_member(2, member), "rope_mtest_v2_kind_deferred")));
 }
 
-TEST_CASE("ModelManifest: continuous member in a schema_version 1 manifest throws") {
+TEST_CASE("ModelManifest: v1 manifest with v2 member fields throws") {
     REQUIRE_THROWS_AS(
-        ModelManifest::load(write_manifest(with_member(1, ODE_MEMBER), "rope_mtest_ode_v1")),
+        ModelManifest::load(write_manifest(with_member(1, ODE_MEMBER, false), "rope_mtest_v1_with_rollout")),
+        std::runtime_error);
+}
+
+TEST_CASE("ModelManifest: v2 member without dynamics or rollout throws") {
+    REQUIRE_THROWS_AS(
+        ModelManifest::load(write_manifest(with_member(2, "", false), "rope_mtest_v2_bare")),
         std::runtime_error);
 }
 
 TEST_CASE("ModelManifest: schema_version 3 throws") {
     REQUIRE_THROWS_AS(
-        ModelManifest::load(write_manifest(with_member(3, ODE_MEMBER), "rope_mtest_ode_v3")),
+        ModelManifest::load(write_manifest(with_member(3, ODE_MEMBER), "rope_mtest_v3")),
         std::runtime_error);
 }
 
-TEST_CASE("ModelManifest: invalid continuous member fields throw") {
+TEST_CASE("ModelManifest: invalid v2 member fields throw") {
     struct Case { const char* name; std::string member; };
     const Case cases[] = {
-        {"rope_mtest_ode_noint",   ode_member_with(R"("integrator": { "method": "rk4", "substeps": 4 },)", "")},
-        {"rope_mtest_ode_badmeth", ode_member_with(R"("method": "rk4")", R"("method": "dopri5")")},
-        {"rope_mtest_ode_sub0",    ode_member_with(R"("substeps": 4)", R"("substeps": 0)")},
-        {"rope_mtest_ode_nointerp", ode_member_with(R"("driver_interpolation": "hold",)", "")},
-        {"rope_mtest_ode_badinterp", ode_member_with(R"("driver_interpolation": "hold")", R"("driver_interpolation": "cubic")")},
-        {"rope_mtest_ode_notu",    ode_member_with(R"(, "time_unit_hours": 1.0)", "")},
-        {"rope_mtest_ode_tu0",     ode_member_with(R"("time_unit_hours": 1.0)", R"("time_unit_hours": 0)")},
-        {"rope_mtest_ode_lowstate", ode_member_with(R"("time_unit_hours": 1.0)", R"("time_unit_hours": 1.0, "state_dim": 9)")},
-        {"rope_mtest_ode_baddyn",  ode_member_with(R"("dynamics": "continuous")", R"("dynamics": "stochastic")")},
+        {"rope_mtest_v2_norollout", ode_member_with(R"(,
+  "rollout": { "kind": "explicit_rk", "params": { "method": "rk4", "substeps": 4, "driver_interpolation": "hold" } })", "")},
+        {"rope_mtest_v2_noparams", ode_member_with(R"(, "params": { "method": "rk4", "substeps": 4, "driver_interpolation": "hold" })", "")},
+        {"rope_mtest_v2_rollextra", ode_member_with(R"("kind": "explicit_rk")", R"("kind": "explicit_rk", "extra": 1)")},
+        {"rope_mtest_v2_nodyn",   ode_member_with(R"("dynamics": "continuous", )", "")},
+        {"rope_mtest_v2_baddyn",  ode_member_with(R"("dynamics": "continuous")", R"("dynamics": "stochastic")")},
+        {"rope_mtest_v2_notu",    ode_member_with(R"(, "time_unit_hours": 1.0)", "")},
+        {"rope_mtest_v2_tu0",     ode_member_with(R"("time_unit_hours": 1.0)", R"("time_unit_hours": 0)")},
+        {"rope_mtest_v2_lowstate", ode_member_with(R"("time_unit_hours": 1.0)", R"("time_unit_hours": 1.0, "state_dim": 9)")},
+        {"rope_mtest_v2_disc_tu", ode_member_with(R"("dynamics": "continuous")", R"("dynamics": "discrete")")},
     };
     for (const auto& c : cases) {
         INFO(c.name);
         CHECK_THROWS_AS(ModelManifest::load(write_manifest(with_member(2, c.member), c.name)),
                         std::runtime_error);
     }
-}
-
-TEST_CASE("ModelManifest: discrete member carrying continuous-only fields throws") {
-    const std::string member = R"({ "file": "x.onnx", "backend": "onnx", "architecture": "gru",
-      "inter_op_threads": 1, "integrator": { "method": "rk4", "substeps": 1 } })";
-    REQUIRE_THROWS_AS(
-        ModelManifest::load(write_manifest(with_member(2, member), "rope_mtest_disc_int")),
-        std::runtime_error);
 }

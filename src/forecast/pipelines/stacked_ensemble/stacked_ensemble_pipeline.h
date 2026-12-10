@@ -5,11 +5,11 @@
 #include "rope/io/driver_db.h"
 #include "rope/io/stats.h"
 
-#include "backends/decoder.h"
-#include "backends/ic_source.h"
-#include "backends/model_interface.h"
-#include "ensemble_fuser.h"
-#include "rollout_strategy.h"
+#include "backends/decoders/decoder.h"
+#include "backends/ic/ic_source.h"
+#include "backends/models/model_interface.h"
+#include "pipelines/stacked_ensemble/ensemble_fuser.h"
+#include "backends/rollout/rollout_strategy.h"
 
 #include <functional>
 #include <memory>
@@ -58,12 +58,13 @@ private:
     std::vector<std::unique_ptr<IRolloutStrategy>>  rollouts_;  // one per base model
 
     // --- Constructor helpers ---
+
     // Selects the restart or manifest IC via select_ic_source().
     void load_ic_source(const Config& cfg, const io::ModelManifest& manifest,
                          const std::filesystem::path& dir);
     // Opens driver data from cfg.driver_path or the driver cache.
     void load_sw_db(const Config& cfg);
-    // Loads the M base models and builds each one's rollout strategy (sliding-window or ODE).
+    // Builds each member's rollout (contract-checked via make_rollout), then loads the M base models.
     void load_base_models(const Config& cfg, const io::ModelManifest& manifest,
                            const std::filesystem::path& dir, int D);
     // Loads the meta model wrapped in an EnsembleFuser.
@@ -71,6 +72,7 @@ private:
                           const std::filesystem::path& dir, int D);
 
     // --- Sequence building (formerly SequenceBuilder) ---
+
     // Normalized (S, D) history window: IC latents + drivers per row.
     std::vector<float> build_X_init_norm(
         const std::vector<io::DriverRow>& hist_rows) const;
@@ -80,6 +82,7 @@ private:
         const std::vector<io::DriverRow>& fcast_rows, int n_windows) const;
 
     // --- run() phases ---
+
     // (M, H, K) normalized base-model rollouts.
     std::vector<float> run_base_rollout(
         const std::vector<float>& x_chunk, int H);

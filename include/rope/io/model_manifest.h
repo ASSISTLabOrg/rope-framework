@@ -10,20 +10,8 @@
 
 namespace rope::io {
 
-// How a stacked_ensemble member advances in time.
+// Time semantics of a stacked_ensemble member's model artifact; each rollout kind accepts exactly one.
 enum class MemberDynamics { DISCRETE, CONTINUOUS };
-
-// Fixed-step explicit Runge-Kutta method for continuous members.
-enum class OdeMethod { EULER, RK2, RK4 };
-
-// Driver value between hourly rows for continuous members.
-enum class DriverInterp { LINEAR, HOLD };
-
-// Solver settings for a continuous member.
-struct IntegratorSpec {
-    OdeMethod method   = OdeMethod::RK4;
-    int       substeps = 1;  // solver steps per output hour
-};
 
 struct BaseModelSpec {
     std::string file;
@@ -31,13 +19,14 @@ struct BaseModelSpec {
     std::string architecture;  // metadata/logging only
     int inter_op_threads = 1;
 
+    // Model contract; v1 manifests imply DISCRETE.
     MemberDynamics dynamics = MemberDynamics::DISCRETE;
+    double time_unit_hours  = 0.0;  // CONTINUOUS only: hours per model time unit, > 0
+    int    state_dim        = 0;    // CONTINUOUS only: ODE state width, >= latent_dim
 
-    // Continuous members only (schema_version >= 2).
-    IntegratorSpec integrator;
-    DriverInterp   driver_interp   = DriverInterp::LINEAR;
-    double         time_unit_hours = 0.0;  // hours per model time unit, > 0
-    int            state_dim       = 0;    // ODE state width, >= latent_dim
+    // Rollout block; kind and params are validated by forecast::make_rollout(), not here.
+    std::string rollout_kind;                 // v1 manifests imply "sliding_window"
+    std::string rollout_params_json = "{}";   // raw rollout.params object
 };
 
 struct MetaModelSpec {

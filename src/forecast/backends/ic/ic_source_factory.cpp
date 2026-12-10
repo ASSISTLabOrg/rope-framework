@@ -1,6 +1,6 @@
-#include "ic_source_factory.h"
-#include "lookup_table_ic_source.h"
-#include "restart_ic_source.h"
+#include "backends/ic/ic_source_factory.h"
+#include "backends/ic/lookup_table_ic_source.h"
+#include "backends/ic/restart_ic_source.h"
 
 #include "rope/core/text.h"
 #include "rope/io/ic_table.h"

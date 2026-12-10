@@ -1,7 +1,7 @@
 #pragma once
 // IICSource backed by io::ICTable (manifest ic.kind == "ic_lookup_table").
 
-#include "ic_source.h"
+#include "backends/ic/ic_source.h"
 #include "rope/io/ic_table.h"
 
 #include <utility>

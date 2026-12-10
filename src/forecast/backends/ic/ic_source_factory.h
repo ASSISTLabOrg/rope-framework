@@ -1,7 +1,7 @@
 #pragma once
 // Constructs an IICSource from manifest.ic.kind, or from a runtime restart state.
 
-#include "ic_source.h"
+#include "backends/ic/ic_source.h"
 
 #include "rope/forecast/pipeline.h"
 #include "rope/io/model_manifest.h"
@@ -24,6 +24,7 @@ std::unique_ptr<IICSource> select_ic_source(
     const io::ModelManifest& manifest,
     const std::filesystem::path& dir);
 
+// IC kinds this build supports; must match rope-registry/ic_kinds.json.
 inline std::vector<std::string> known_ic_kinds() {
     return {"ic_lookup_table"};
 }

@@ -9,10 +9,23 @@
 #include <string>
 #include <vector>
 
-#include "rollout_strategy.h"
+#include "backends/rollout/rollout_strategy.h"
 #include "rope/io/model_manifest.h"
 
 namespace rope::forecast {
+
+// Fixed-step explicit Runge-Kutta method.
+enum class OdeMethod { EULER, RK2, RK4 };
+
+// Driver value between hourly rows.
+enum class DriverInterp { LINEAR, HOLD };
+
+// Parsed explicit_rk rollout.params.
+struct ExplicitRkParams {
+    OdeMethod    method   = OdeMethod::RK4;
+    int          substeps = 1;  // solver steps per output hour
+    DriverInterp interp   = DriverInterp::LINEAR;
+};
 
 // Forward Euler Butcher tableau.
 struct EulerTableau {
@@ -43,9 +56,11 @@ struct Rk4Tableau {
 };
 
 // Fixed-step explicit RK rollout of a vector field f([y | u]) -> dy/dtau, sampled hourly.
-template <class Tableau, io::DriverInterp INTERP>
+template <class Tableau, DriverInterp INTERP>
 class ExplicitRkRollout : public IRolloutStrategy {
 public:
+    static constexpr io::MemberDynamics ACCEPTS = io::MemberDynamics::CONTINUOUS;
+
     // K = latent_dim, S = seq_len, D = total_dim, P = state_dim (>= K).
     ExplicitRkRollout(int K, int S, int D, int P, int substeps, double time_unit_hours)
         : K_(K), S_(S), D_(D), P_(P), n_(substeps),
@@ -86,7 +101,7 @@ public:
                             acc += h_ * Tableau::A[i][l] * k[static_cast<std::size_t>(l) * P_ + p];
                         in[p] = acc;
                     }
-                    if constexpr (INTERP == io::DriverInterp::HOLD) {
+                    if constexpr (INTERP == DriverInterp::HOLD) {
                         std::copy(u0, u0 + Dd, in.begin() + P_);
                     } else {
                         const float s = (static_cast<float>(j) + Tableau::C[i]) * inv_n;
@@ -134,28 +149,5 @@ private:
         std::copy(r.begin(), r.end(), out);
     }
 };
-
-// Builds the rollout for a continuous member's method and driver interpolation.
-inline std::unique_ptr<IRolloutStrategy> make_ode_rollout(const io::BaseModelSpec& bm,
-                                                          int K, int S, int D) {
-    using io::DriverInterp;
-    using io::OdeMethod;
-    const int    P  = bm.state_dim;
-    const int    n  = bm.integrator.substeps;
-    const double tu = bm.time_unit_hours;
-    const bool hold = bm.driver_interp == DriverInterp::HOLD;
-    switch (bm.integrator.method) {
-    case OdeMethod::EULER:
-        if (hold) return std::make_unique<ExplicitRkRollout<EulerTableau, DriverInterp::HOLD>>(K, S, D, P, n, tu);
-        return std::make_unique<ExplicitRkRollout<EulerTableau, DriverInterp::LINEAR>>(K, S, D, P, n, tu);
-    case OdeMethod::RK2:
-        if (hold) return std::make_unique<ExplicitRkRollout<Rk2Tableau, DriverInterp::HOLD>>(K, S, D, P, n, tu);
-        return std::make_unique<ExplicitRkRollout<Rk2Tableau, DriverInterp::LINEAR>>(K, S, D, P, n, tu);
-    case OdeMethod::RK4:
-        if (hold) return std::make_unique<ExplicitRkRollout<Rk4Tableau, DriverInterp::HOLD>>(K, S, D, P, n, tu);
-        return std::make_unique<ExplicitRkRollout<Rk4Tableau, DriverInterp::LINEAR>>(K, S, D, P, n, tu);
-    }
-    throw std::runtime_error("make_ode_rollout: unknown integrator method");
-}
 
 } // namespace rope::forecast

@@ -1,7 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
-#include "stacked_ensemble/ode_rollout.h"
+#include "backends/rollout/explicit_rk_rollout.h"
 
 #include <cmath>
 #include <limits>
@@ -10,7 +10,6 @@
 #include <vector>
 
 using namespace rope::forecast;
-using rope::io::DriverInterp;
 using Catch::Matchers::WithinAbs;
 
 namespace {
@@ -100,7 +99,7 @@ double decay_error(int substeps, bool rk4) {
 
 } // namespace
 
-TEST_CASE("ODE rollout: RK4 with hold matches the closed-form decay solution") {
+TEST_CASE("ExplicitRkRollout: RK4 with hold matches the closed-form decay solution") {
     constexpr int K = 3, S = 3, H = 6;
     constexpr float a = 0.5f, b = 0.2f;
     auto f = decay_field(K, a, b);
@@ -119,7 +118,7 @@ TEST_CASE("ODE rollout: RK4 with hold matches the closed-form decay solution") {
     CHECK(f.calls == H * 4 * 4);
 }
 
-TEST_CASE("ODE rollout: Euler is first order and RK4 fourth order in substeps") {
+TEST_CASE("ExplicitRkRollout: Euler is first order and RK4 fourth order in substeps") {
     const double e1 = decay_error(8, false), e2 = decay_error(16, false);
     CHECK_THAT(e1 / e2, WithinAbs(2.0, 0.15));
     const double r1 = decay_error(2, true), r2 = decay_error(4, true);
@@ -127,7 +126,7 @@ TEST_CASE("ODE rollout: Euler is first order and RK4 fourth order in substeps") 
     CHECK(r1 / r2 < 24.0);
 }
 
-TEST_CASE("ODE rollout: time_unit_hours rescales the step") {
+TEST_CASE("ExplicitRkRollout: time_unit_hours rescales the step") {
     constexpr int K = 1, S = 1, H = 4;
     constexpr float a = 2.0f;
     auto f = decay_field(K, a, 0.0f);
@@ -138,7 +137,7 @@ TEST_CASE("ODE rollout: time_unit_hours rescales the step") {
         CHECK_THAT(out[t - 1], WithinAbs(std::exp(-a * t / 24.0), 1e-6));
 }
 
-TEST_CASE("ODE rollout: linear driver interpolation tracks a ramp, hold lags it") {
+TEST_CASE("ExplicitRkRollout: linear driver interpolation tracks a ramp, hold lags it") {
     constexpr int K = 1, S = 2, H = 5;
     constexpr float a = 1.0f;
     auto f = decay_field(K, a, 1.0f);
@@ -155,7 +154,7 @@ TEST_CASE("ODE rollout: linear driver interpolation tracks a ramp, hold lags it"
     }
 }
 
-TEST_CASE("ODE rollout: augmented state integrates extra dims but emits only K") {
+TEST_CASE("ExplicitRkRollout: augmented state integrates extra dims but emits only K") {
     // State [z, w]: dz/dt = w, dw/dt = u (=1), w(0)=0  =>  z = z0 + t^2/2.
     constexpr int K = 1, P = 2, S = 2, H = 4;
     LinearField f(P, 1, {0.0f, 1.0f, 0.0f, 0.0f}, {0.0f, 1.0f});
@@ -166,27 +165,7 @@ TEST_CASE("ODE rollout: augmented state integrates extra dims but emits only K")
         CHECK_THAT(out[t - 1], WithinAbs(0.25 + 0.5 * t * t, 1e-5));
 }
 
-TEST_CASE("ODE rollout: make_ode_rollout selects the method from the spec") {
-    constexpr int K = 1, S = 1, H = 1;
-    auto x = make_x_chunk(H, S, K, 1, {1.0f}, u_one);
-    rope::io::BaseModelSpec bm;
-    bm.dynamics        = rope::io::MemberDynamics::CONTINUOUS;
-    bm.integrator      = {rope::io::OdeMethod::EULER, 1};
-    bm.driver_interp   = DriverInterp::HOLD;
-    bm.time_unit_hours = 1.0;
-    bm.state_dim       = K;
-
-    auto f = decay_field(K, 0.5f, 0.0f);
-    std::vector<float> out(1);
-    make_ode_rollout(bm, K, S, K + 1)->run(f, x.data(), H, out.data());
-    CHECK_THAT(out[0], WithinAbs(0.5, 1e-7));  // one Euler step: 1 + 1*(-0.5)
-
-    bm.integrator.method = rope::io::OdeMethod::RK2;
-    make_ode_rollout(bm, K, S, K + 1)->run(f, x.data(), H, out.data());
-    CHECK_THAT(out[0], WithinAbs(1.0 - 0.5 + 0.125, 1e-7));  // midpoint: 1 + h*f(1 - 0.25)
-}
-
-TEST_CASE("ODE rollout: is deterministic") {
+TEST_CASE("ExplicitRkRollout: is deterministic") {
     constexpr int K = 2, S = 3, H = 5;
     auto f = decay_field(K, 0.3f, 0.1f);
     auto x = make_x_chunk(H, S, K, 1, {0.4f, -0.2f}, u_ramp);
@@ -197,7 +176,7 @@ TEST_CASE("ODE rollout: is deterministic") {
     CHECK(a == b);
 }
 
-TEST_CASE("ODE rollout: wrong vector-field output size throws") {
+TEST_CASE("ExplicitRkRollout: wrong vector-field output size throws") {
     constexpr int K = 2, S = 1, H = 2;
     auto f = decay_field(K, 0.5f, 0.0f);
     f.extra_outputs = 1;
@@ -207,7 +186,7 @@ TEST_CASE("ODE rollout: wrong vector-field output size throws") {
     CHECK_THROWS_AS(r.run(f, x.data(), H, out.data()), std::runtime_error);
 }
 
-TEST_CASE("ODE rollout: non-finite state throws") {
+TEST_CASE("ExplicitRkRollout: non-finite state throws") {
     constexpr int K = 2, S = 1, H = 2;
     auto f = decay_field(K, 0.5f, 0.0f);
     f.emit_nan = true;
@@ -217,7 +196,7 @@ TEST_CASE("ODE rollout: non-finite state throws") {
     CHECK_THROWS_AS(r.run(f, x.data(), H, out.data()), std::runtime_error);
 }
 
-TEST_CASE("ODE rollout: constructor rejects state_dim < K and bad step settings") {
+TEST_CASE("ExplicitRkRollout: constructor rejects state_dim < K and bad step settings") {
     CHECK_THROWS_AS((ExplicitRkRollout<Rk4Tableau, DriverInterp::HOLD>(3, 1, 4, 2, 1, 1.0)), std::runtime_error);
     CHECK_THROWS_AS((ExplicitRkRollout<Rk4Tableau, DriverInterp::HOLD>(3, 1, 4, 3, 0, 1.0)), std::runtime_error);
     CHECK_THROWS_AS((ExplicitRkRollout<Rk4Tableau, DriverInterp::HOLD>(3, 1, 4, 3, 1, 0.0)), std::runtime_error);

@@ -3,7 +3,7 @@
 #include <vector>
 
 #include "rope/core/types.h"
-#include "../../src/forecast/backends/grid_stitch.h"
+#include "backends/decoders/grid_stitch.h"
 
 using namespace rope;
 using namespace rope::forecast;

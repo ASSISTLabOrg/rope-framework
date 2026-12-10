@@ -24,8 +24,9 @@ With --split-alt ALT (must accompany --m or standalone):
   model_manifest.json is written with two decoder entries.
 
 With --ode-members N (requires --out-dir):
-  The last N of the --m members become continuous-time members (schema_version 2):
-  linear vector field dz/dt = -ODE_A*z + ODE_B*u_f10 integrated with rk4, hold, 4 substeps.
+  The last N of the --m members become continuous-time members; manifest is schema_version 2
+  (every member gets explicit dynamics + rollout). Linear vector field dz/dt = -ODE_A*z + ODE_B*u_f10,
+  explicit_rk rollout: rk4, hold, 4 substeps.
 
 With --out-dir DIR:
   Write model artifacts to DIR instead of tests/fixtures/test_models/.
@@ -298,22 +299,26 @@ if IS_CUSTOM:
     for i in range(M):
         if is_ode(i):
             base_models.append({
-                "dynamics": "continuous",
                 "file": f"base_model_{i:02d}.onnx",
                 "backend": "onnx",
                 "architecture": "neural_ode",
                 "inter_op_threads": 1,
-                "integrator": {"method": "rk4", "substeps": 4},
-                "driver_interpolation": "hold",
+                "dynamics": "continuous",
                 "time_unit_hours": 1.0,
+                "rollout": {"kind": "explicit_rk",
+                            "params": {"method": "rk4", "substeps": 4, "driver_interpolation": "hold"}},
             })
             continue
-        base_models.append({
+        entry = {
             "file": f"base_model_{i:02d}.onnx",
             "backend": "onnx",
             "architecture": arch_for(i, M),
             "inter_op_threads": 1,
-        })
+        }
+        if N_ODE:
+            entry["dynamics"] = "discrete"
+            entry["rollout"] = {"kind": "sliding_window", "params": {}}
+        base_models.append(entry)
 
     if SPLIT_ALT is None:
         decoders = [{

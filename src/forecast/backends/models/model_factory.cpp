@@ -1,7 +1,7 @@
-#include "model_interface.h"
-#include "onnx_model.h"
+#include "backends/models/model_interface.h"
+#include "backends/models/onnx_model.h"
 #ifdef ROPE_USE_LIBTORCH
-#  include "libtorch_model.h"
+#  include "backends/models/libtorch_model.h"
 #endif
 
 #include <memory>

@@ -37,7 +37,7 @@ add_executable(rope_tests
     test_forecast_grid_bin.cpp
     test_mapped_forecast_grid.cpp
     test_latent_state_bin.cpp
-    test_ode_rollout.cpp
+    test_explicit_rk_rollout.cpp
 )
 target_link_libraries(rope_tests
     PRIVATE Catch2::Catch2WithMain
@@ -78,6 +78,7 @@ if(TARGET rope_forecast)
         test_manifest_failures.cpp
         test_streaming_pipeline.cpp
         test_restart_ic.cpp
+        test_rollout_factory.cpp
     )
     target_link_libraries(rope_pipeline_tests
         PRIVATE Catch2::Catch2WithMain
@@ -91,7 +92,12 @@ if(TARGET rope_forecast)
         ROPE_FIXTURE_MODELS_M3="${ROPE_FIXTURE_MODELS_M3}"
         ROPE_FIXTURE_MODELS_SPLIT="${ROPE_FIXTURE_MODELS_SPLIT}"
         ROPE_CPP_FIXTURE_DIR="${ROPE_CPP_FIXTURE_DIR}"
+        ROPE_REGISTRY_DIR="${ROPE_REGISTRY_DIR}"
     )
+    target_include_directories(rope_pipeline_tests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../src/forecast"
+    )
+    target_link_libraries(rope_pipeline_tests PRIVATE nlohmann_json::nlohmann_json)
     rope_set_runtime_rpath(rope_pipeline_tests)
 
     if(Torch_FOUND)

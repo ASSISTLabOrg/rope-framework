@@ -79,26 +79,39 @@
         "file": "base_model_00.onnx",
         "backend": "onnx",
         "architecture": "lstm",
-        "inter_op_threads": 1
+        "inter_op_threads": 1,
+        "dynamics": "discrete",
+        "rollout": {
+          "kind": "sliding_window",
+          "params": {}
+        }
       },
       {
         "file": "base_model_01.onnx",
         "backend": "onnx",
         "architecture": "lstm",
-        "inter_op_threads": 1
+        "inter_op_threads": 1,
+        "dynamics": "discrete",
+        "rollout": {
+          "kind": "sliding_window",
+          "params": {}
+        }
       },
       {
-        "dynamics": "continuous",
         "file": "base_model_02.onnx",
         "backend": "onnx",
         "architecture": "neural_ode",
         "inter_op_threads": 1,
-        "integrator": {
-          "method": "rk4",
-          "substeps": 4
-        },
-        "driver_interpolation": "hold",
-        "time_unit_hours": 1.0
+        "dynamics": "continuous",
+        "time_unit_hours": 1.0,
+        "rollout": {
+          "kind": "explicit_rk",
+          "params": {
+            "method": "rk4",
+            "substeps": 4,
+            "driver_interpolation": "hold"
+          }
+        }
       }
     ],
     "meta_model": {

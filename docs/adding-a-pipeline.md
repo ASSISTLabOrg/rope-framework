@@ -39,7 +39,20 @@ Add a branch to the manifest loader that populates `my_new_kind` when `manifest.
 
 ### 4. `src/forecast/` — write the pipeline
 
-Create a new subdirectory `src/forecast/my_new_kind/` and put `my_new_kind_pipeline.h`/`.cpp` there, along with any helper classes private to this kind (rollout strategy, fuser, uncertainty propagation, etc. — whatever is analogous to `stacked_ensemble/`'s `ensemble_fuser.h`, `unscented_transform.h`). Only `src/forecast/` itself holds kind-agnostic plumbing (`pipeline.cpp`, `pipeline_registry.*`, `config_builder.cpp`); `src/forecast/backends/` holds cross-kind, pluggable implementation-selection abstractions — the ONNX/LibTorch `IModel` abstraction shared by any kind that runs neural-net inference, `IICSource` (IC-kind dispatch via `make_ic_source()`, `ic_source_factory.h`), and `IDecoder` (decoder-kind dispatch via `make_decoder()`, `decoder_factory.h`) — reuse these rather than duplicating a model-backend, IC-loading, or latent-to-grid-decoding wrapper inside your new kind's subdirectory. A kind with no learned models at all (e.g. a closed-form matrix/ODE rollout) may not need the `IModel` half of `backends/` at all, but will still likely need `IICSource`/`IDecoder` if it seeds a latent state and decodes it to a physical grid the same way.
+Create `src/forecast/pipelines/my_new_kind/` holding `my_new_kind_pipeline.h`/`.cpp` and helpers private to this kind (cf. `pipelines/stacked_ensemble/ensemble_fuser.h`).
+
+Reuse the cross-kind blocks in `src/forecast/backends/` rather than duplicating them:
+
+| Block | Directory | Entry point |
+|---|---|---|
+| Model backend (ONNX/LibTorch `IModel`) | `backends/models/` | `make_model()` |
+| IC source (`IICSource`) | `backends/ic/` | `select_ic_source()` / `make_ic_source()` |
+| Decoder (`IDecoder`) | `backends/decoders/` | `make_decoder()` |
+| Rollout (`IRolloutStrategy`) | `backends/rollout/` | `make_rollout()` |
+| Uncertainty transforms | `backends/transforms/` | `ut_sigma_points()` |
+
+- A kind with no learned models may skip `backends/models/` but likely still needs `ic/` and `decoders/`.
+- Includes are root-relative to `src/forecast`.
 
 The pipeline class must:
 - Inherit `Pipeline` from `include/rope/forecast/pipeline.h`
@@ -51,7 +64,7 @@ The pipeline class must:
 ### 5. `src/forecast/pipeline_registry.cpp` — register it
 
 ```cpp
-#include "my_new_kind/my_new_kind_pipeline.h"
+#include "pipelines/my_new_kind/my_new_kind_pipeline.h"
 
 // In create_pipeline_for_kind():
 if (manifest.kind == "my_new_kind")
@@ -71,9 +84,22 @@ inline std::vector<std::string> known_kinds() {
 ```cmake
 add_library(rope_forecast STATIC
     ...
-    src/forecast/my_new_kind/my_new_kind_pipeline.cpp
+    src/forecast/pipelines/my_new_kind/my_new_kind_pipeline.cpp
 )
 ```
+
+---
+
+## Adding a rollout kind
+
+| Step | Where |
+|---|---|
+| Strategy class deriving `IRolloutStrategy`, with `static constexpr io::MemberDynamics ACCEPTS` | `src/forecast/backends/rollout/<name>_rollout.h` |
+| Kind name + `ACCEPTS` in `known_rollout_kinds()`; params parsing + construction in `make_rollout()` | `backends/rollout/rollout_factory.cpp` |
+| Entry `{kind, schema, accepts, status}` | `rope-registry/rollout_kinds.json` |
+| Params schema | `rope-registry/schemas/rollout/<kind>.schema.json` |
+| Drift test (names + `accepts`) | `tests/cpp/test_rollout_factory.cpp` (already generic) |
+| A new dynamics value (e.g. stochastic) | `io::MemberDynamics`, member parsing in `model_manifest.cpp`, kind schema member shapes |
 
 ---
 

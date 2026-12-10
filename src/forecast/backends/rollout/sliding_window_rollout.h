@@ -3,16 +3,20 @@
 #include <cassert>
 #include <vector>
 
-#include "rollout_strategy.h"
+#include "backends/rollout/rollout_strategy.h"
+#include "rope/io/model_manifest.h"
 
 namespace rope::forecast {
 
 // Sliding-window auto-regressive rollout
 class SlidingWindowRollout : public IRolloutStrategy {
 public:
+    static constexpr io::MemberDynamics ACCEPTS = io::MemberDynamics::DISCRETE;
+
     // K = latent_dim, S = seq_len, D = total_dim
     SlidingWindowRollout(int K, int S, int D) : K_(K), S_(S), D_(D) {}
 
+    // Autoregressive window rollout; see IRolloutStrategy::run.
     void run(
         IModel&      model,
         const float* x_chunk,   // (H+1, S, D)

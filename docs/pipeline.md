@@ -51,12 +51,15 @@ Load stats_ts.bin         → FeatureNormalizer (K, D, driver_dim)
 select_ic_source()         → restart_path set: RestartICSource (LatentStateBin; kind/latent_dim/fingerprint checked)
                              else: make_ic_source(ic.kind) → ICTable (bilinear + nearest-neighbour)
 Resolve driver data       → SpaceWeatherDB::from_file(driver_path or cache)
-Load M base models        → vector<IModel> + one IRolloutStrategy each
+Build M rollouts          → make_rollout(member) per member; checks rollout kind accepts member dynamics, parses params
+  sliding_window           → SlidingWindowRollout
+  explicit_rk              → ExplicitRkRollout<Tableau, DriverInterp>
+Load M base models        → vector<IModel>
 Load meta_model.onnx      → EnsembleFuser
 Load decoder               → IDecoder (make_decoder(); today always a CoaeDecoder wrapping one or more stages)
-  discrete member          → SlidingWindowRollout
-  continuous member        → make_ode_rollout() → ExplicitRkRollout<Tableau, DriverInterp>
 ```
+
+Rollouts are built before any model loads, so an incompatible member/rollout pair fails before ORT session setup.
 
 Driver data resolution: explicit `driver_path` → `DriverCacheManager::get_path(source)` → error. See [driver-system.md](driver-system.md).
 
@@ -107,7 +110,7 @@ base_latents_norm (M, H, K) — H normalized predictions per model
 
 Each base model runs its own `IRolloutStrategy::run(model, x_chunk, H, out)` independently. OpenMP parallelizes across models; a member's exception is captured and rethrown after the loop.
 
-Rollout loop (`t = 1..H`):
+`sliding_window` (discrete members), loop `t = 1..H`:
 1. Feed `inp (S, D)` → model → `pred (K)`  [normalized latent]
 2. Store `pred` at `out[(t-1)*K]`
 3. If `t < H`: slide window — `inp[0:S-1] ← inp[1:S]`, `last_row.latent ← pred`, `last_row.driver ← x_chunk[t] drivers`
@@ -116,7 +119,7 @@ Rollout loop (`t = 1..H`):
 
 `try_infer_into()` on ONNX models binds I/O buffers once per rollout to avoid per-step allocation.
 
-Continuous members (`ExplicitRkRollout`, hour `t-1 → t`):
+`explicit_rk` (continuous members, `ExplicitRkRollout`), hour `t-1 → t`:
 
 | Step | Action |
 |---|---|
@@ -195,21 +198,22 @@ Reference model (`K=10`, 72×36×45 grid): ~19.6 MB/chunk-hour with uncertainty 
 |-----------|-------|
 | Public interface | `include/rope/forecast/pipeline.h`, `src/forecast/pipeline.cpp` |
 | Kind dispatch | `src/forecast/pipeline_registry.h/.cpp` |
-| Pipeline implementation | `src/forecast/stacked_ensemble/stacked_ensemble_pipeline.h/.cpp` |
-| Rollout strategy | `src/forecast/stacked_ensemble/rollout_strategy.h`, `src/forecast/stacked_ensemble/sliding_window_rollout.h`, `src/forecast/stacked_ensemble/ode_rollout.h` |
-| Ensemble fuser | `src/forecast/stacked_ensemble/ensemble_fuser.h` |
-| Unscented Transform | `src/forecast/stacked_ensemble/unscented_transform.h/.cpp` |
-| Model interface | `src/forecast/backends/model_interface.h` |
-| Model factory | `src/forecast/backends/model_factory.cpp` |
-| ONNX backend | `src/forecast/backends/onnx_model.h` |
-| LibTorch backend | `src/forecast/backends/libtorch_model.h` |
-| Runtime version check | `src/forecast/backends/runtime_compat.h/.cpp` |
-| IC source abstraction | `src/forecast/backends/ic_source.h`, `ic_source_factory.h/.cpp`, `lookup_table_ic_source.h`, `restart_ic_source.h` |
-| Decoder abstraction | `src/forecast/backends/decoder.h`, `decoder_factory.h/.cpp`, `coae_decoder.h/.cpp` |
-| Latent decoder (single-stage batching) | `src/forecast/backends/latent_decoder.h` |
-| Grid stitching | `src/forecast/backends/grid_stitch.h` |
+| Pipeline implementation | `src/forecast/pipelines/stacked_ensemble/stacked_ensemble_pipeline.h/.cpp` |
+| Ensemble fuser | `src/forecast/pipelines/stacked_ensemble/ensemble_fuser.h` |
+| Model interface, factory, backends | `src/forecast/backends/models/` (`model_interface.h`, `model_factory.cpp`, `onnx_model.h`, `libtorch_model.h`) |
+| Runtime version check | `src/forecast/backends/models/runtime_compat.h/.cpp` |
+| Decoder abstraction | `src/forecast/backends/decoders/` (`decoder.h`, `decoder_factory.h/.cpp`, `coae_decoder.h/.cpp`, `latent_decoder.h`, `grid_stitch.h`) |
+| IC source abstraction | `src/forecast/backends/ic/` (`ic_source.h`, `ic_source_factory.h/.cpp`, `lookup_table_ic_source.h`, `restart_ic_source.h`) |
+| Rollout abstraction | `src/forecast/backends/rollout/` (`rollout_strategy.h`, `rollout_factory.h/.cpp`, `sliding_window_rollout.h`, `explicit_rk_rollout.h`) |
+| Unscented Transform | `src/forecast/backends/transforms/unscented_transform.h/.cpp` |
 
-`stacked_ensemble/` holds everything private to this one pipeline kind; `backends/` holds cross-kind, pluggable implementation-selection abstractions — the ONNX/LibTorch `IModel` abstraction shared by any kind that runs neural-net inference, `IICSource` (IC seeding), and `IDecoder` (latent-to-grid decoding). See [adding-a-pipeline.md](adding-a-pipeline.md) for the convention a new kind follows.
+| Directory | Holds |
+|---|---|
+| `src/forecast/` | Kind-agnostic plumbing: `pipeline.cpp`, `pipeline_registry.*`, `config_builder.cpp` |
+| `src/forecast/backends/<area>/` | Cross-kind blocks, each an interface + factory + implementations |
+| `src/forecast/pipelines/<kind>/` | Everything private to one pipeline kind |
+
+Includes are root-relative to `src/forecast` (e.g. `"backends/rollout/rollout_factory.h"`). See [adding-a-pipeline.md](adding-a-pipeline.md).
 
 ---
 

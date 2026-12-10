@@ -1,12 +1,7 @@
 #pragma once
-// Constructs an IDecoder from manifest.decoder.kind.
-//
-// Declare-only: no heavy (model/ORT/LibTorch) includes here, only light headers
-// (Config, ModelManifest) — rope_tests links this without rope_forecast/ORT/LibTorch,
-// same constraint ic_source_factory.h already satisfies. Concrete decoder headers
-// (coae_decoder.h) belong in decoder_factory.cpp only.
+// Declare-only IDecoder factory (light includes so rope_tests links without ORT/LibTorch; concrete decoders only in the .cpp).
 
-#include "decoder.h"
+#include "backends/decoders/decoder.h"
 #include "rope/forecast/pipeline.h"
 #include "rope/io/model_manifest.h"
 
@@ -23,6 +18,7 @@ std::unique_ptr<IDecoder> make_decoder(
     const io::ModelManifest&     manifest,
     const Config&                cfg);
 
+// Decoder kinds this build supports; must match rope-registry/decoder_kinds.json.
 inline std::vector<std::string> known_decoder_kinds() {
     return {"coae"};
 }

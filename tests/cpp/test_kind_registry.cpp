@@ -5,7 +5,7 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
-#include "../../src/forecast/pipeline_registry.h"
+#include "pipeline_registry.h"
 
 TEST_CASE("known_kinds() exactly matches stable entries in rope-registry/pipeline_kinds.json") {
     std::string kinds_path = std::string(ROPE_REGISTRY_DIR) + "/pipeline_kinds.json";

@@ -1,10 +1,9 @@
 #pragma once
-// IDecoder backed by one or more COAE (convolutional autoencoder) altitude-stage
-// models (manifest decoder.kind == "coae").
+// IDecoder backed by one or more COAE altitude-stage models (manifest decoder.kind == "coae").
 
-#include "decoder.h"
-#include "latent_decoder.h"
-#include "model_interface.h"
+#include "backends/decoders/decoder.h"
+#include "backends/decoders/latent_decoder.h"
+#include "backends/models/model_interface.h"
 #include "rope/forecast/pipeline.h"
 #include "rope/io/model_manifest.h"
 #include "rope/io/stats.h"

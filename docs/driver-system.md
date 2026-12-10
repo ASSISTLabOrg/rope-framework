@@ -198,7 +198,7 @@ Maps a 2-axis grid (commonly F10, Kp, but declared per-model — see below) to K
 2. `get_latent_coeffs(axis_values)` → bilinear interpolation on the 2-axis grid if the query is within the convex hull (`axis_values.size()` must equal `axis_names().size()`, checked via `std::span` — 2 today; a higher-dimensional IC kind would need its own `ic.kind`, not a variable-length axis list here)
 3. Falls back to nearest-neighbour if outside the hull
 
-`grid_axes` is declared in `model_manifest.json`'s top-level `ic.params.grid_axes` (required, exactly 2 entries); `latent_dim` is the manifest's top-level `latent_dim`. Loaded behind the `IICSource` interface via `make_ic_source(dir, manifest.ic_kind)` (`src/forecast/backends/`) — `IICSource::axis_names()` and `get_latent_coeffs(span)` are likewise axis-name-agnostic. See `model-registry.md` for the full `ic` block schema.
+`grid_axes` is declared in `model_manifest.json`'s top-level `ic.params.grid_axes` (required, exactly 2 entries); `latent_dim` is the manifest's top-level `latent_dim`. Loaded behind the `IICSource` interface via `make_ic_source(dir, manifest.ic_kind)` (`src/forecast/backends/ic/`) — `IICSource::axis_names()` and `get_latent_coeffs(span)` are likewise axis-name-agnostic. See `model-registry.md` for the full `ic` block schema.
 
 The IC table is auto-discovered from `exported_dir`: tries `ic_table.icbin` first, then `ic_table.csv`.
 
