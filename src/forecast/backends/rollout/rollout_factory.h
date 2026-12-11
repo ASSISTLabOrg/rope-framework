@@ -23,7 +23,4 @@ std::vector<RolloutKindInfo> known_rollout_kinds();
 std::unique_ptr<IRolloutStrategy> make_rollout(const io::BaseModelSpec& bm, int member_index,
                                                int K, int S, int D);
 
-// Manifest spelling of a dynamics value.
-const char* dynamics_name(io::MemberDynamics d);
-
 } // namespace rope::forecast

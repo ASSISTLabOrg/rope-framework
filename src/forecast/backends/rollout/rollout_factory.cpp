@@ -68,10 +68,6 @@ std::unique_ptr<IRolloutStrategy> make_rk(const ExplicitRkParams& rp, const io::
 
 } // namespace
 
-const char* dynamics_name(io::MemberDynamics d) {
-    return d == io::MemberDynamics::CONTINUOUS ? "continuous" : "discrete";
-}
-
 std::vector<RolloutKindInfo> known_rollout_kinds() {
     return {
         {SLIDING_WINDOW, SlidingWindowRollout::ACCEPTS},
@@ -90,8 +86,8 @@ std::unique_ptr<IRolloutStrategy> make_rollout(const io::BaseModelSpec& bm, int 
     if (!info)
         throw std::runtime_error(at + "unknown rollout kind");
     if (info->accepts != bm.dynamics)
-        throw std::runtime_error(at + "accepts " + dynamics_name(info->accepts) +
-                                 " models, but the member declares " + dynamics_name(bm.dynamics));
+        throw std::runtime_error(at + "accepts " + io::dynamics_name(info->accepts) +
+                                 " models, but the member declares " + io::dynamics_name(bm.dynamics));
 
     nlohmann::json params;
     try {

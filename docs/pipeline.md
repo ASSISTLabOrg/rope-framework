@@ -48,18 +48,19 @@ Called once per `rope forecast` invocation. Loads all artifacts from `exported_d
 ```
 Load model_manifest.json  → ModelManifest (paths, columns, latent_dim, …)
 Load stats_ts.bin         → FeatureNormalizer (K, D, driver_dim)
-select_ic_source()         → restart_path set: RestartICSource (LatentStateBin; kind/latent_dim/fingerprint checked)
-                             else: make_ic_source(ic.kind) → ICTable (bilinear + nearest-neighbour)
-Resolve driver data       → SpaceWeatherDB::from_file(driver_path or cache)
+Check model blocks        → check_model_block() per member (kind supports member dynamics) and meta_model (supports discrete); params + runtime_requirements
 Build M rollouts          → make_rollout(member) per member; checks rollout kind accepts member dynamics, parses params
   sliding_window           → SlidingWindowRollout
   explicit_rk              → ExplicitRkRollout<Tableau, DriverInterp>
-Load M base models        → vector<IModel>
-Load meta_model.onnx      → EnsembleFuser
+select_ic_source()         → restart_path set: RestartICSource (LatentStateBin; kind/latent_dim/fingerprint checked)
+                             else: make_ic_source(ic.kind) → ICTable (bilinear + nearest-neighbour)
 Load decoder               → IDecoder (make_decoder(); today always a CoaeDecoder wrapping one or more stages)
+Resolve driver data       → SpaceWeatherDB::from_file(driver_path or cache)
+Load M base models        → make_model(member.model) → vector<IModel>; logs kind/backend (architecture), dynamics, rollout per member
+Load meta model           → make_model(meta_model.model) → EnsembleFuser
 ```
 
-Rollouts are built before any model loads, so an incompatible member/rollout pair fails before ORT session setup.
+Model blocks and rollouts are checked before any artifact loads, so an incompatible or malformed block fails before ORT session setup.
 
 Driver data resolution: explicit `driver_path` → `DriverCacheManager::get_path(source)` → error. See [driver-system.md](driver-system.md).
 
@@ -200,7 +201,7 @@ Reference model (`K=10`, 72×36×45 grid): ~19.6 MB/chunk-hour with uncertainty 
 | Kind dispatch | `src/forecast/pipeline_registry.h/.cpp` |
 | Pipeline implementation | `src/forecast/pipelines/stacked_ensemble/stacked_ensemble_pipeline.h/.cpp` |
 | Ensemble fuser | `src/forecast/pipelines/stacked_ensemble/ensemble_fuser.h` |
-| Model interface, factory, backends | `src/forecast/backends/models/` (`model_interface.h`, `model_factory.cpp`, `onnx_model.h`, `libtorch_model.h`) |
+| Model interface, factory, backends | `src/forecast/backends/models/` (`model_interface.h`, `model_factory.h/.cpp`, `onnx_model.h`, `libtorch_model.h`) |
 | Runtime version check | `src/forecast/backends/models/runtime_compat.h/.cpp` |
 | Decoder abstraction | `src/forecast/backends/decoders/` (`decoder.h`, `decoder_factory.h/.cpp`, `coae_decoder.h/.cpp`, `latent_decoder.h`, `grid_stitch.h`) |
 | IC source abstraction | `src/forecast/backends/ic/` (`ic_source.h`, `ic_source_factory.h/.cpp`, `lookup_table_ic_source.h`, `restart_ic_source.h`) |

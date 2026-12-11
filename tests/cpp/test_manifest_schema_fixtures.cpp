@@ -12,6 +12,7 @@
 using rope::io::ModelManifest;
 namespace fs = std::filesystem;
 
+// Copies a rope-registry fixture into its own temp exported_dir as model_manifest.json.
 static fs::path copy_fixture_to_tempdir(const char* fixture_name) {
     fs::path src = fs::path(ROPE_REGISTRY_DIR) / "tests" / "fixtures" / fixture_name;
     std::ifstream in(src, std::ios::binary);
@@ -76,7 +77,9 @@ TEST_CASE("ModelManifest::load agrees with rope-registry: valid ODE manifests") 
 TEST_CASE("ModelManifest::load agrees with rope-registry: member-shape-invalid fixtures throw") {
     for (const char* f : {"invalid_ode_missing_time_unit.json", "invalid_ode_bad_time_unit.json",
                           "invalid_ode_schema_v1.json", "invalid_ode_state_dim_below_latent.json",
-                          "invalid_v2_member_missing_rollout.json", "invalid_v2_member_missing_dynamics.json"}) {
+                          "invalid_v2_member_missing_rollout.json", "invalid_v2_member_missing_dynamics.json",
+                          "invalid_v2_member_missing_model.json", "invalid_v2_member_flat_file.json",
+                          "invalid_v2_meta_model_flat.json"}) {
         INFO(f);
         REQUIRE(fs::exists(fs::path(ROPE_REGISTRY_DIR) / "tests" / "fixtures" / f));
         CHECK_THROWS_AS(ModelManifest::load(copy_fixture_to_tempdir(f)), std::runtime_error);
@@ -86,6 +89,20 @@ TEST_CASE("ModelManifest::load agrees with rope-registry: member-shape-invalid f
 TEST_CASE("ModelManifest::load intentionally does not validate rollout kind/params (deferred to make_rollout)") {
     for (const char* f : {"invalid_rollout_incompatible.json", "invalid_rollout_unknown_kind.json",
                           "invalid_rollout_bad_params.json"}) {
+        INFO(f);
+        CHECK_NOTHROW(ModelManifest::load(copy_fixture_to_tempdir(f)));
+    }
+}
+
+TEST_CASE("ModelManifest::load agrees with rope-registry: valid_manifest_v2_discrete.json") {
+    auto m = ModelManifest::load(copy_fixture_to_tempdir("valid_manifest_v2_discrete.json"));
+    CHECK(m.stacked_ensemble->base_models[0].model.kind == "neural_net");
+    CHECK(m.stacked_ensemble->meta_model.model.kind == "neural_net");
+}
+
+TEST_CASE("ModelManifest::load intentionally does not validate model kind/params (deferred to make_model)") {
+    for (const char* f : {"invalid_model_unknown_kind.json", "invalid_model_bad_params.json",
+                          "invalid_model_meta_bad_params.json"}) {
         INFO(f);
         CHECK_NOTHROW(ModelManifest::load(copy_fixture_to_tempdir(f)));
     }

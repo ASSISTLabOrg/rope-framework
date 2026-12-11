@@ -6,6 +6,8 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -230,6 +232,20 @@ TEST_CASE("Pipeline: continuous member contributes to the fused latent trajector
         for (int k = 1; k < K; ++k)
             CHECK(lat[t * K + k] == lat[t * K]);  // field is symmetric across latents
     }
+}
+
+TEST_CASE("Pipeline: load logs one line per member with model kind, backend, architecture, dynamics and rollout") {
+    auto cfg = make_ode_config(false);
+    std::vector<std::string> lines;
+    cfg.log = [&](std::string_view l) { lines.emplace_back(l); };
+    rope::forecast::load(cfg);
+    const auto has = [&](const std::string& s) {
+        for (const auto& l : lines) if (l.find(s) != std::string::npos) return true;
+        return false;
+    };
+    CHECK(has("base_models[0]: neural_net/onnx (lstm), discrete, rollout sliding_window"));
+    CHECK(has("base_models[2]: neural_net/onnx (neural_ode), continuous, rollout explicit_rk"));
+    CHECK(has("meta_model: neural_net/onnx"));
 }
 
 TEST_CASE("Pipeline: mixed ensemble run() is deterministic") {

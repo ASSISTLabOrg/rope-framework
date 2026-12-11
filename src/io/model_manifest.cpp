@@ -9,8 +9,14 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
+#include <utility>
 
 namespace rope::io {
+
+const char* dynamics_name(MemberDynamics d) {
+    return d == MemberDynamics::CONTINUOUS ? "continuous" : "discrete";
+}
 
 // Error text for a missing required manifest field.
 static std::string missing_field(const char* field, const std::string& path) {
@@ -23,23 +29,67 @@ static std::string bad_member(const std::string& what, const std::string& path) 
     return "ModelManifest::load: base_model entry " + what + " in " + path;
 }
 
-// Parses a member's model contract (dynamics, time_unit_hours, state_dim) and its rollout block.
-static void parse_member_dynamics(const nlohmann::json& jbm, int schema_version,
-                                  int latent_dim, const std::string& ps,
-                                  BaseModelSpec& bm) {
+// Parses a {kind, params} block at owner[key]; returns {kind, params dump}. err builds the error text.
+template <class Err>
+static std::pair<std::string, std::string> parse_kind_block(const nlohmann::json& owner, const char* key,
+                                                            const Err& err) {
+    const std::string k(key);
+    if (!owner.contains(key) || !owner[key].is_object())
+        throw std::runtime_error(err("missing '" + k + "'"));
+    const auto& jb = owner[key];
+    if (!jb.contains("kind") || !jb["kind"].is_string() || jb["kind"].get<std::string>().empty())
+        throw std::runtime_error(err("missing '" + k + ".kind'"));
+    if (!jb.contains("params") || !jb["params"].is_object())
+        throw std::runtime_error(err("missing '" + k + ".params'"));
+    for (const auto& [name, _] : jb.items())
+        if (name != "kind" && name != "params")
+            throw std::runtime_error(err(k + " has unknown key '" + name + "'"));
+    return {jb["kind"].get<std::string>(), jb["params"].dump()};
+}
+
+// v1 neural_net params synthesized from flat file/backend/inter_op_threads fields.
+static ModelBlockSpec v1_neural_net(const std::string& file, const std::string& backend, int inter_op_threads) {
+    return {"neural_net",
+            nlohmann::json{{"file", file}, {"backend", backend}, {"inter_op_threads", inter_op_threads}}.dump()};
+}
+
+// Parses a member's model block, model contract (dynamics, time_unit_hours, state_dim) and rollout block.
+static void parse_member(const nlohmann::json& jbm, int schema_version,
+                         int latent_dim, const std::string& ps,
+                         BaseModelSpec& bm) {
     static constexpr const char* V2_FIELDS[] = {
-        "dynamics", "rollout", "time_unit_hours", "state_dim"};
+        "model", "dynamics", "rollout", "time_unit_hours", "state_dim"};
+    static constexpr const char* V1_FIELDS[] = {"file", "backend", "inter_op_threads"};
+    const auto err = [&](const std::string& what) { return bad_member(what, ps); };
 
     if (schema_version < 2) {
         for (const char* f : V2_FIELDS)
             if (jbm.contains(f))
                 throw std::runtime_error(
                     bad_member(std::string("'") + f + "' requires schema_version >= 2", ps));
+        if (!jbm.contains("file") || !jbm["file"].is_string())
+            throw std::runtime_error(bad_member("missing 'file'", ps));
+        if (!jbm.contains("backend") || !jbm["backend"].is_string())
+            throw std::runtime_error(bad_member("missing 'backend'", ps));
+        bm.model = v1_neural_net(jbm["file"].get<std::string>(), jbm["backend"].get<std::string>(),
+                                 jbm.value("inter_op_threads", 1));
+        bm.architecture        = jbm.value("architecture", std::string{});
         bm.dynamics            = MemberDynamics::DISCRETE;
         bm.rollout_kind        = "sliding_window";
         bm.rollout_params_json = "{}";
         return;
     }
+
+    for (const char* f : V1_FIELDS)
+        if (jbm.contains(f))
+            throw std::runtime_error(
+                bad_member(std::string("'") + f + "' belongs in model.params in schema_version 2", ps));
+    std::tie(bm.model.kind, bm.model.params_json) = parse_kind_block(jbm, "model", err);
+
+    if (!jbm.contains("architecture") || !jbm["architecture"].is_string() ||
+            jbm["architecture"].get<std::string>().empty())
+        throw std::runtime_error(bad_member("missing 'architecture'", ps));
+    bm.architecture = jbm["architecture"].get<std::string>();
 
     if (!jbm.contains("dynamics") || !jbm["dynamics"].is_string())
         throw std::runtime_error(bad_member("missing 'dynamics'", ps));
@@ -48,18 +98,7 @@ static void parse_member_dynamics(const nlohmann::json& jbm, int schema_version,
     else if (dyn == "continuous") bm.dynamics = MemberDynamics::CONTINUOUS;
     else throw std::runtime_error(bad_member("has unknown dynamics '" + dyn + "'", ps));
 
-    if (!jbm.contains("rollout") || !jbm["rollout"].is_object())
-        throw std::runtime_error(bad_member("missing 'rollout'", ps));
-    const auto& jr = jbm["rollout"];
-    if (!jr.contains("kind") || !jr["kind"].is_string() || jr["kind"].get<std::string>().empty())
-        throw std::runtime_error(bad_member("missing 'rollout.kind'", ps));
-    if (!jr.contains("params") || !jr["params"].is_object())
-        throw std::runtime_error(bad_member("missing 'rollout.params'", ps));
-    for (const auto& [key, _] : jr.items())
-        if (key != "kind" && key != "params")
-            throw std::runtime_error(bad_member("rollout has unknown key '" + key + "'", ps));
-    bm.rollout_kind        = jr["kind"].get<std::string>();
-    bm.rollout_params_json = jr["params"].dump();
+    std::tie(bm.rollout_kind, bm.rollout_params_json) = parse_kind_block(jbm, "rollout", err);
 
     if (bm.dynamics == MemberDynamics::DISCRETE) {
         for (const char* f : {"time_unit_hours", "state_dim"})
@@ -337,17 +376,7 @@ ModelManifest ModelManifest::load(const std::filesystem::path& exported_dir) {
         throw std::runtime_error(missing_field("stacked_ensemble.base_models", ps));
     for (const auto& jbm : jk["base_models"]) {
         BaseModelSpec bm;
-        if (!jbm.contains("file") || !jbm["file"].is_string())
-            throw std::runtime_error(
-                "ModelManifest::load: base_model entry missing 'file' in " + ps);
-        bm.file = jbm["file"].get<std::string>();
-        if (!jbm.contains("backend") || !jbm["backend"].is_string())
-            throw std::runtime_error(
-                "ModelManifest::load: base_model entry missing 'backend' in " + ps);
-        bm.backend = jbm["backend"].get<std::string>();
-        bm.architecture    = jbm.value("architecture", std::string{});
-        bm.inter_op_threads = jbm.value("inter_op_threads", 1);
-        parse_member_dynamics(jbm, m.schema_version, m.latent_dim, ps, bm);
+        parse_member(jbm, m.schema_version, m.latent_dim, ps, bm);
         spec.base_models.push_back(std::move(bm));
     }
 
@@ -356,23 +385,32 @@ ModelManifest ModelManifest::load(const std::filesystem::path& exported_dir) {
         throw std::runtime_error(missing_field("stacked_ensemble.meta_model", ps));
     {
         const auto& jmm = jk["meta_model"];
-        if (!jmm.contains("file") || !jmm["file"].is_string())
-            throw std::runtime_error(
-                "ModelManifest::load: meta_model missing 'file' in " + ps);
-        spec.meta_model.file = jmm["file"].get<std::string>();
-        if (!jmm.contains("backend") || !jmm["backend"].is_string())
-            throw std::runtime_error(
-                "ModelManifest::load: meta_model missing 'backend' in " + ps);
-        spec.meta_model.backend = jmm["backend"].get<std::string>();
+        const auto meta_err = [&](const std::string& what) {
+            return "ModelManifest::load: meta_model " + what + " in " + ps;
+        };
+        if (m.schema_version < 2) {
+            if (!jmm.contains("file") || !jmm["file"].is_string())
+                throw std::runtime_error(meta_err("missing 'file'"));
+            if (!jmm.contains("backend") || !jmm["backend"].is_string())
+                throw std::runtime_error(meta_err("missing 'backend'"));
+            if (jmm.contains("model"))
+                throw std::runtime_error(meta_err("'model' requires schema_version >= 2"));
+            spec.meta_model.model = v1_neural_net(jmm["file"].get<std::string>(),
+                                                  jmm["backend"].get<std::string>(), 1);
+        } else {
+            for (const auto& [name, _] : jmm.items())
+                if (name != "model")
+                    throw std::runtime_error(meta_err(
+                        "has key '" + name + "'; schema_version 2 meta_model is {model}"));
+            std::tie(spec.meta_model.model.kind, spec.meta_model.model.params_json) =
+                parse_kind_block(jmm, "model", meta_err);
+        }
     }
 
     m.stacked_ensemble = std::move(spec);
 
-    // Cross-check: every backend referenced must have a version in runtime_requirements.
+    // Cross-check: every decoder backend must have a version in runtime_requirements; model blocks are checked by forecast::make_model().
     std::set<std::string> used_backends;
-    for (const auto& bm : m.stacked_ensemble->base_models)
-        used_backends.insert(bm.backend);
-    used_backends.insert(m.stacked_ensemble->meta_model.backend);
     for (const auto& ds : m.decoder_stages)
         for (const auto& [b, _] : ds.backends)
             used_backends.insert(b);

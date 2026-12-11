@@ -274,7 +274,7 @@ TEST_CASE("ModelManifest: valid top-level ic block parses") {
 }
 
 // -------------------------------------------------------------------
-// Backend referenced without matching runtime_requirements entry
+// Decoder backend without matching runtime_requirements entry (model blocks: test_model_factory.cpp)
 // -------------------------------------------------------------------
 TEST_CASE("ModelManifest: onnx backend without onnxruntime version throws") {
     write_manifest(R"({
@@ -323,7 +323,7 @@ TEST_CASE("ModelManifest: 3 base models parse with correct count") {
     REQUIRE(m.driver_columns.size() == 6);
     REQUIRE(m.stacked_ensemble.has_value());
     CHECK(m.stacked_ensemble->base_models.size() == 3);
-    CHECK(m.stacked_ensemble->base_models[2].inter_op_threads == 2);
+    CHECK(nlohmann::json::parse(m.stacked_ensemble->base_models[2].model.params_json)["inter_op_threads"] == 2);
     CHECK(m.stacked_ensemble->base_models[2].architecture == "transformer");
     CHECK(m.decoder_stages.size() == 1);
 }
@@ -620,32 +620,36 @@ TEST_CASE("ModelManifest: non-numeric uncert_scale_factor throws") {
 // -------------------------------------------------------------------
 
 // A well-formed continuous member entry with an explicit_rk rollout.
-static const char* ODE_MEMBER = R"({ "file": "base_model_03.onnx", "backend": "onnx",
-  "architecture": "neural_ode", "inter_op_threads": 1,
+static const char* ODE_MEMBER = R"({ "model": { "kind": "neural_net", "params": { "file": "base_model_03.onnx", "backend": "onnx", "inter_op_threads": 1 } },
+  "architecture": "neural_ode",
   "dynamics": "continuous", "time_unit_hours": 1.0,
   "rollout": { "kind": "explicit_rk", "params": { "method": "rk4", "substeps": 4, "driver_interpolation": "hold" } } })";
 
-// The v2 form of a discrete member's dynamics + rollout fields.
-static const char* DISCRETE_V2 = R"("dynamics": "discrete", "rollout": { "kind": "sliding_window", "params": {} })";
+// neural_net model block for an ONNX file.
+static nlohmann::json neural_net(const nlohmann::json& file, const nlohmann::json& threads) {
+    return {{"kind", "neural_net"}, {"params", {{"file", file}, {"backend", "onnx"}, {"inter_op_threads", threads}}}};
+}
 
-// VALID_3BM at the given schema_version, existing members optionally upgraded to v2 form, with `member` appended.
+// VALID_3BM at the given schema_version, existing members optionally upgraded to v2 form, with `member` appended; v2+ meta_model uses a model block.
 static std::string with_member(int schema_version, const std::string& member, bool upgrade_existing = true) {
-    std::string s = VALID_3BM;
-    const std::string ver = "\"schema_version\": 1";
-    s.replace(s.find(ver), ver.size(), "\"schema_version\": " + std::to_string(schema_version));
-    if (upgrade_existing) {
-        for (const std::string& tail : {std::string(R"("inter_op_threads": 1 })"), std::string(R"("inter_op_threads": 2 })")}) {
-            for (auto pos = s.find(tail); pos != std::string::npos; pos = s.find(tail, pos + 1)) {
-                const std::string repl = tail.substr(0, tail.size() - 1) + ", " + DISCRETE_V2 + " }";
-                s.replace(pos, tail.size(), repl);
-                pos += repl.size() - 1;
-            }
-        }
-    }
-    const auto pos = s.find("\n    ],\n    \"meta_model\"");
-    REQUIRE(pos != std::string::npos);
-    if (!member.empty()) s.insert(pos, ",\n      " + member);
-    return s;
+    auto j = nlohmann::json::parse(VALID_3BM);
+    j["schema_version"] = schema_version;
+    auto& se = j["stacked_ensemble"];
+    if (upgrade_existing)
+        for (auto& bm : se["base_models"])
+            bm = {{"model", neural_net(bm["file"], bm["inter_op_threads"])}, {"architecture", bm["architecture"]},
+                  {"dynamics", "discrete"}, {"rollout", {{"kind", "sliding_window"}, {"params", nlohmann::json::object()}}}};
+    if (schema_version >= 2)
+        se["meta_model"] = {{"model", neural_net(se["meta_model"]["file"], 1)}};
+    if (!member.empty()) se["base_models"].push_back(nlohmann::json::parse(member));
+    return j.dump(2);
+}
+
+// with_member(2, ODE_MEMBER) with stacked_ensemble.meta_model replaced by `meta`.
+static std::string with_meta(const nlohmann::json& meta, int schema_version = 2) {
+    auto j = nlohmann::json::parse(with_member(schema_version, schema_version >= 2 ? ODE_MEMBER : "", schema_version >= 2));
+    j["stacked_ensemble"]["meta_model"] = meta;
+    return j.dump(2);
 }
 
 // ODE_MEMBER with `field` replaced by `replacement` (empty replacement deletes it).
@@ -657,13 +661,23 @@ static std::string ode_member_with(const std::string& field, const std::string& 
     return s;
 }
 
-TEST_CASE("ModelManifest: v1 members imply discrete + sliding_window") {
+TEST_CASE("ModelManifest: v1 members imply neural_net + discrete + sliding_window") {
     auto m = ModelManifest::load(write_manifest(VALID_3BM, "rope_mtest_v1_implicit"));
     for (const auto& bm : m.stacked_ensemble->base_models) {
+        CHECK(bm.model.kind == "neural_net");
         CHECK(bm.dynamics == rope::io::MemberDynamics::DISCRETE);
         CHECK(bm.rollout_kind == "sliding_window");
         CHECK(bm.rollout_params_json == "{}");
     }
+    CHECK(nlohmann::json::parse(m.stacked_ensemble->base_models[0].model.params_json) ==
+          nlohmann::json::parse(R"({"file":"base_model_00.onnx","backend":"onnx","inter_op_threads":1})"));
+}
+
+TEST_CASE("ModelManifest: v1 meta_model implies neural_net with one inter-op thread") {
+    auto m = ModelManifest::load(write_manifest(VALID_3BM, "rope_mtest_v1_meta"));
+    CHECK(m.stacked_ensemble->meta_model.model.kind == "neural_net");
+    CHECK(nlohmann::json::parse(m.stacked_ensemble->meta_model.model.params_json) ==
+          nlohmann::json::parse(R"({"file":"meta_model.onnx","backend":"onnx","inter_op_threads":1})"));
 }
 
 TEST_CASE("ModelManifest: schema_version 2 parses mixed discrete + continuous members") {
@@ -679,6 +693,11 @@ TEST_CASE("ModelManifest: schema_version 2 parses mixed discrete + continuous me
           nlohmann::json::parse(R"({"method":"rk4","substeps":4,"driver_interpolation":"hold"})"));
     CHECK(bms[3].time_unit_hours == 1.0);
     CHECK(bms[3].state_dim == 10);
+    CHECK(bms[3].architecture == "neural_ode");
+    CHECK(bms[3].model.kind == "neural_net");
+    CHECK(nlohmann::json::parse(bms[3].model.params_json) ==
+          nlohmann::json::parse(R"({"file":"base_model_03.onnx","backend":"onnx","inter_op_threads":1})"));
+    CHECK(m.stacked_ensemble->meta_model.model.kind == "neural_net");
 }
 
 TEST_CASE("ModelManifest: continuous member honours an augmented state_dim") {
@@ -691,6 +710,12 @@ TEST_CASE("ModelManifest: continuous member honours an augmented state_dim") {
 TEST_CASE("ModelManifest: io does not validate rollout kind or params (deferred to make_rollout)") {
     auto member = ode_member_with(R"("kind": "explicit_rk")", R"("kind": "dopri5")");
     CHECK_NOTHROW(ModelManifest::load(write_manifest(with_member(2, member), "rope_mtest_v2_kind_deferred")));
+}
+
+TEST_CASE("ModelManifest: io does not validate model kind or params (deferred to make_model)") {
+    auto member = ode_member_with(R"("kind": "neural_net", "params": { "file": "base_model_03.onnx", "backend": "onnx", "inter_op_threads": 1 })",
+                                  R"("kind": "sindy_library", "params": { "coefficients": "xi.bin" })");
+    CHECK_NOTHROW(ModelManifest::load(write_manifest(with_member(2, member), "rope_mtest_v2_model_deferred")));
 }
 
 TEST_CASE("ModelManifest: v1 manifest with v2 member fields throws") {
@@ -724,10 +749,36 @@ TEST_CASE("ModelManifest: invalid v2 member fields throw") {
         {"rope_mtest_v2_tu0",     ode_member_with(R"("time_unit_hours": 1.0)", R"("time_unit_hours": 0)")},
         {"rope_mtest_v2_lowstate", ode_member_with(R"("time_unit_hours": 1.0)", R"("time_unit_hours": 1.0, "state_dim": 9)")},
         {"rope_mtest_v2_disc_tu", ode_member_with(R"("dynamics": "continuous")", R"("dynamics": "discrete")")},
+        {"rope_mtest_v2_nomodel", ode_member_with(R"("model": { "kind": "neural_net", "params": { "file": "base_model_03.onnx", "backend": "onnx", "inter_op_threads": 1 } },)", "")},
+        {"rope_mtest_v2_modelstr", ode_member_with(R"({ "kind": "neural_net", "params": { "file": "base_model_03.onnx", "backend": "onnx", "inter_op_threads": 1 } })", R"("neural_net")")},
+        {"rope_mtest_v2_modelnoparams", ode_member_with(R"(, "params": { "file": "base_model_03.onnx", "backend": "onnx", "inter_op_threads": 1 })", "")},
+        {"rope_mtest_v2_modelextra", ode_member_with(R"("kind": "neural_net")", R"("kind": "neural_net", "extra": 1)")},
+        {"rope_mtest_v2_flatfile", ode_member_with(R"("architecture")", R"("file": "base_model_03.onnx", "architecture")")},
+        {"rope_mtest_v2_noarch",  ode_member_with(R"("architecture": "neural_ode",)", "")},
     };
     for (const auto& c : cases) {
         INFO(c.name);
         CHECK_THROWS_AS(ModelManifest::load(write_manifest(with_member(2, c.member), c.name)),
                         std::runtime_error);
+    }
+}
+
+TEST_CASE("ModelManifest: invalid meta_model shapes throw") {
+    const auto flat = nlohmann::json::parse(R"({"file":"meta_model.onnx","backend":"onnx"})");
+    const auto block = nlohmann::json{{"model", neural_net("meta_model.onnx", 1)}};
+    auto block_extra = block;
+    block_extra["backend"] = "onnx";
+    auto flat_with_model = flat;
+    flat_with_model["model"] = block["model"];
+    struct Case { const char* name; std::string manifest; };
+    const Case cases[] = {
+        {"rope_mtest_v2_meta_flat",   with_meta(flat)},
+        {"rope_mtest_v2_meta_extra",  with_meta(block_extra)},
+        {"rope_mtest_v2_meta_nomodel", with_meta(nlohmann::json::object())},
+        {"rope_mtest_v1_meta_model",  with_meta(flat_with_model, 1)},
+    };
+    for (const auto& c : cases) {
+        INFO(c.name);
+        CHECK_THROWS_AS(ModelManifest::load(write_manifest(c.manifest, c.name)), std::runtime_error);
     }
 }

@@ -45,7 +45,7 @@ Reuse the cross-kind blocks in `src/forecast/backends/` rather than duplicating 
 
 | Block | Directory | Entry point |
 |---|---|---|
-| Model backend (ONNX/LibTorch `IModel`) | `backends/models/` | `make_model()` |
+| Model (`IModel`; `neural_net` = ONNX/LibTorch) | `backends/models/` | `check_model_block()` / `make_model(block, ctx, where)` |
 | IC source (`IICSource`) | `backends/ic/` | `select_ic_source()` / `make_ic_source()` |
 | Decoder (`IDecoder`) | `backends/decoders/` | `make_decoder()` |
 | Rollout (`IRolloutStrategy`) | `backends/rollout/` | `make_rollout()` |
@@ -100,6 +100,21 @@ add_library(rope_forecast STATIC
 | Params schema | `rope-registry/schemas/rollout/<kind>.schema.json` |
 | Drift test (names + `accepts`) | `tests/cpp/test_rollout_factory.cpp` (already generic) |
 | A new dynamics value (e.g. stochastic) | `io::MemberDynamics`, member parsing in `model_manifest.cpp`, kind schema member shapes |
+
+---
+
+## Adding a model kind
+
+| Step | Where |
+|---|---|
+| `IModel` implementation (e.g. native SINDy evaluation) | `src/forecast/backends/models/<name>_model.h` |
+| Kind name + supported dynamics in `known_model_kinds()`; params parsing in `check_model_block()`/`make_model()` | `backends/models/model_factory.cpp` |
+| Entry `{kind, schema, dynamics, status}` | `rope-registry/model_kinds.json` |
+| Params schema | `rope-registry/schemas/model/<kind>.schema.json` |
+| Drift test (names + `dynamics`) | `tests/cpp/test_model_factory.cpp` (already generic) |
+| Exporter output for the kind | `rope-dev-tools/src/rope_dev_tools/export/kinds/stacked_ensemble.py` (`_member_manifest_entry`) |
+
+- Kind = evaluation method; a new network architecture is not a new kind.
 
 ---
 

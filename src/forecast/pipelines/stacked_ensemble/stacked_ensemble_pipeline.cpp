@@ -2,6 +2,7 @@
 
 #include "backends/decoders/decoder_factory.h"
 #include "backends/ic/ic_source_factory.h"
+#include "backends/models/model_factory.h"
 #include "backends/models/runtime_compat.h"
 #include "backends/rollout/rollout_factory.h"
 #include "backends/transforms/unscented_transform.h"
@@ -35,16 +36,6 @@ static void fill_driver(const io::DriverRow&            row,
                         float*                          out) {
     for (int i = 0; i < static_cast<int>(cols.size()); ++i)
         out[i] = row.get(cols[i]);
-}
-
-// Maps a manifest backend name to a compiled-in ModelBackend; throws otherwise.
-static ModelBackend parse_backend(const std::string& s) {
-    if (s == "onnx") return ModelBackend::ONNX;
-#ifdef ROPE_USE_LIBTORCH
-    if (s == "libtorch") return ModelBackend::LibTorch;
-#endif
-    throw std::runtime_error(
-        "StackedEnsemblePipeline: backend '" + s + "' is not compiled in");
 }
 
 // --- Constructor ---
@@ -82,11 +73,12 @@ StackedEnsemblePipeline::StackedEnsemblePipeline(
             " driver_columns but stats_ts.bin expects driver_dim=" +
             std::to_string(dd));
 
+    check_blocks_and_build_rollouts(manifest, D);
     load_ic_source(cfg, manifest, dir);
     log_("Loading decoder\xe2\x80\xa6");
     decoder_ = make_decoder(dir, manifest, cfg);
     load_sw_db(cfg);
-    load_base_models(cfg, manifest, dir, D);
+    load_base_models(cfg, manifest, dir);
     load_meta_model(cfg, manifest, dir, D);
 
     log_("Pipeline loaded.  total_dim=" + std::to_string(D) +
@@ -124,23 +116,35 @@ void StackedEnsemblePipeline::load_sw_db(const Config& cfg) {
         io::SpaceWeatherDB::from_file(path));
 }
 
-void StackedEnsemblePipeline::load_base_models(
-    const Config& cfg, const io::ModelManifest& manifest, const fs::path& dir, int D)
+void StackedEnsemblePipeline::check_blocks_and_build_rollouts(
+    const io::ModelManifest& manifest, int D)
 {
     const auto& spec = *manifest.stacked_ensemble;
-    log_("Loading " + std::to_string(M_) + " base models\xe2\x80\xa6");
     rollouts_.reserve(M_);
-    for (int i = 0; i < M_; ++i)
-        rollouts_.push_back(make_rollout(spec.base_models[i], i, K_, S_, D));
+    for (int i = 0; i < M_; ++i) {
+        const auto& bm = spec.base_models[i];
+        check_model_block(bm.model, bm.dynamics, manifest.runtime_requirements,
+                          "base_models[" + std::to_string(i) + "]");
+        rollouts_.push_back(make_rollout(bm, i, K_, S_, D));
+    }
+    check_model_block(spec.meta_model.model, io::MemberDynamics::DISCRETE,
+                      manifest.runtime_requirements, "meta_model");
+}
 
+void StackedEnsemblePipeline::load_base_models(
+    const Config& cfg, const io::ModelManifest& manifest, const fs::path& dir)
+{
+    const auto& spec = *manifest.stacked_ensemble;
+    const ModelLoadContext ctx{dir, manifest.runtime_requirements, cfg.intra_threads_base, "cpu"};
+    log_("Loading " + std::to_string(M_) + " base models\xe2\x80\xa6");
     base_models_.reserve(M_);
-    for (const auto& bm : spec.base_models) {
-        base_models_.push_back(
-            make_model((dir / bm.file).string(),
-                       parse_backend(bm.backend),
-                       cfg.intra_threads_base,
-                       bm.inter_op_threads,
-                       false, "cpu"));
+    for (int i = 0; i < M_; ++i) {
+        const auto&       bm    = spec.base_models[i];
+        const std::string where = "base_models[" + std::to_string(i) + "]";
+        log_("  " + where + ": " + describe_model(bm.model) +
+             " (" + (bm.architecture.empty() ? "unlabeled" : bm.architecture) + "), " +
+             io::dynamics_name(bm.dynamics) + ", rollout " + bm.rollout_kind);
+        base_models_.push_back(make_model(bm.model, ctx, where));
     }
 }
 
@@ -154,12 +158,10 @@ void StackedEnsemblePipeline::load_meta_model(
         meta_threads = static_cast<int>(std::thread::hardware_concurrency());
 
     log_("Loading meta model\xe2\x80\xa6");
+    const ModelLoadContext ctx{dir, manifest.runtime_requirements, meta_threads, "cpu"};
+    log_("  meta_model: " + describe_model(spec.meta_model.model));
     meta_model_ = std::make_unique<EnsembleFuser>(
-        make_model((dir / spec.meta_model.file).string(),
-                   parse_backend(spec.meta_model.backend),
-                   meta_threads, /*inter_op_threads=*/1,
-                   false, "cpu"),
-        K_, S_, D, M_);
+        make_model(spec.meta_model.model, ctx, "meta_model"), K_, S_, D, M_);
 }
 
 // --- Sequence building (formerly SequenceBuilder) ---

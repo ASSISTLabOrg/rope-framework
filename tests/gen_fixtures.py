@@ -25,7 +25,7 @@ With --split-alt ALT (must accompany --m or standalone):
 
 With --ode-members N (requires --out-dir):
   The last N of the --m members become continuous-time members; manifest is schema_version 2
-  (every member gets explicit dynamics + rollout). Linear vector field dz/dt = -ODE_A*z + ODE_B*u_f10,
+  (every member and the meta model get explicit model blocks; members also get dynamics + rollout). Linear vector field dz/dt = -ODE_A*z + ODE_B*u_f10,
   explicit_rk rollout: rk4, hold, 4 substeps.
 
 With --out-dir DIR:
@@ -294,31 +294,37 @@ def arch_for(i, m_count):
         return "gru"
     return "transformer"
 
+def neural_net(file):
+    """v2 neural_net model block for an ONNX file with one inter-op thread."""
+    return {"kind": "neural_net", "params": {"file": file, "backend": "onnx", "inter_op_threads": 1}}
+
 if IS_CUSTOM:
     base_models = []
     for i in range(M):
         if is_ode(i):
             base_models.append({
-                "file": f"base_model_{i:02d}.onnx",
-                "backend": "onnx",
+                "model": neural_net(f"base_model_{i:02d}.onnx"),
                 "architecture": "neural_ode",
-                "inter_op_threads": 1,
                 "dynamics": "continuous",
                 "time_unit_hours": 1.0,
                 "rollout": {"kind": "explicit_rk",
                             "params": {"method": "rk4", "substeps": 4, "driver_interpolation": "hold"}},
             })
             continue
-        entry = {
+        if N_ODE:
+            base_models.append({
+                "model": neural_net(f"base_model_{i:02d}.onnx"),
+                "architecture": arch_for(i, M),
+                "dynamics": "discrete",
+                "rollout": {"kind": "sliding_window", "params": {}},
+            })
+            continue
+        base_models.append({
             "file": f"base_model_{i:02d}.onnx",
             "backend": "onnx",
             "architecture": arch_for(i, M),
             "inter_op_threads": 1,
-        }
-        if N_ODE:
-            entry["dynamics"] = "discrete"
-            entry["rollout"] = {"kind": "sliding_window", "params": {}}
-        base_models.append(entry)
+        })
 
     if SPLIT_ALT is None:
         decoders = [{
@@ -383,7 +389,8 @@ if IS_CUSTOM:
         "stacked_ensemble": {
             "seq_len": S,
             "base_models": base_models,
-            "meta_model": {"file": "meta_model.onnx", "backend": "onnx"},
+            "meta_model": ({"model": neural_net("meta_model.onnx")} if N_ODE
+                           else {"file": "meta_model.onnx", "backend": "onnx"}),
         },
     }
     print("Writing model_manifest.json …")

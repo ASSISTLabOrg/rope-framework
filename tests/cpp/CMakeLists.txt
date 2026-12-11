@@ -79,6 +79,7 @@ if(TARGET rope_forecast)
         test_streaming_pipeline.cpp
         test_restart_ic.cpp
         test_rollout_factory.cpp
+        test_model_factory.cpp
     )
     target_link_libraries(rope_pipeline_tests
         PRIVATE Catch2::Catch2WithMain

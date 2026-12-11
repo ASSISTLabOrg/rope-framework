@@ -76,10 +76,15 @@
     "seq_len": 3,
     "base_models": [
       {
-        "file": "base_model_00.onnx",
-        "backend": "onnx",
+        "model": {
+          "kind": "neural_net",
+          "params": {
+            "file": "base_model_00.onnx",
+            "backend": "onnx",
+            "inter_op_threads": 1
+          }
+        },
         "architecture": "lstm",
-        "inter_op_threads": 1,
         "dynamics": "discrete",
         "rollout": {
           "kind": "sliding_window",
@@ -87,10 +92,15 @@
         }
       },
       {
-        "file": "base_model_01.onnx",
-        "backend": "onnx",
+        "model": {
+          "kind": "neural_net",
+          "params": {
+            "file": "base_model_01.onnx",
+            "backend": "onnx",
+            "inter_op_threads": 1
+          }
+        },
         "architecture": "lstm",
-        "inter_op_threads": 1,
         "dynamics": "discrete",
         "rollout": {
           "kind": "sliding_window",
@@ -98,10 +108,15 @@
         }
       },
       {
-        "file": "base_model_02.onnx",
-        "backend": "onnx",
+        "model": {
+          "kind": "neural_net",
+          "params": {
+            "file": "base_model_02.onnx",
+            "backend": "onnx",
+            "inter_op_threads": 1
+          }
+        },
         "architecture": "neural_ode",
-        "inter_op_threads": 1,
         "dynamics": "continuous",
         "time_unit_hours": 1.0,
         "rollout": {
@@ -115,8 +130,14 @@
       }
     ],
     "meta_model": {
-      "file": "meta_model.onnx",
-      "backend": "onnx"
+      "model": {
+        "kind": "neural_net",
+        "params": {
+          "file": "meta_model.onnx",
+          "backend": "onnx",
+          "inter_op_threads": 1
+        }
+      }
     }
   }
 }

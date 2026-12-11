@@ -64,9 +64,11 @@ private:
                          const std::filesystem::path& dir);
     // Opens driver data from cfg.driver_path or the driver cache.
     void load_sw_db(const Config& cfg);
-    // Builds each member's rollout (contract-checked via make_rollout), then loads the M base models.
+    // Checks every model block (members and meta) and builds each member's rollout, before anything is loaded.
+    void check_blocks_and_build_rollouts(const io::ModelManifest& manifest, int D);
+    // Loads the M base models, logging one line per member.
     void load_base_models(const Config& cfg, const io::ModelManifest& manifest,
-                           const std::filesystem::path& dir, int D);
+                           const std::filesystem::path& dir);
     // Loads the meta model wrapped in an EnsembleFuser.
     void load_meta_model(const Config& cfg, const io::ModelManifest& manifest,
                           const std::filesystem::path& dir, int D);

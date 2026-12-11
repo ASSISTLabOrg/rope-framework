@@ -90,7 +90,7 @@ TEST_CASE("known_rollout_kinds() matches stable rope-registry/rollout_kinds.json
 
     std::map<std::string, std::string> known;
     for (const auto& k : known_rollout_kinds())
-        known[k.kind] = dynamics_name(k.accepts);
+        known[k.kind] = rope::io::dynamics_name(k.accepts);
 
     CHECK(known == registry);
 }

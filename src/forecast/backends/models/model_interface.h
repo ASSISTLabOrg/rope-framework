@@ -40,7 +40,7 @@ enum class ModelBackend {
 #endif
 };
 
-// Loads the model at path with the given backend and threading; implemented in model_factory.cpp.
+// Loads the model file at path with the given backend and threading; see model_factory.h for manifest model blocks.
 std::unique_ptr<IModel> make_model(
     const std::string& path,
     ModelBackend       backend            = ModelBackend::ONNX,

@@ -13,11 +13,18 @@ namespace rope::io {
 // Time semantics of a stacked_ensemble member's model artifact; each rollout kind accepts exactly one.
 enum class MemberDynamics { DISCRETE, CONTINUOUS };
 
+// Manifest spelling of a dynamics value.
+const char* dynamics_name(MemberDynamics d);
+
+// Model block; kind and params are validated by forecast::make_model(), not here.
+struct ModelBlockSpec {
+    std::string kind;                  // v1 manifests imply "neural_net"
+    std::string params_json = "{}";    // raw model.params object
+};
+
 struct BaseModelSpec {
-    std::string file;
-    std::string backend;       // "onnx" or "libtorch"
-    std::string architecture;  // metadata/logging only
-    int inter_op_threads = 1;
+    ModelBlockSpec model;
+    std::string    architecture;  // logging only
 
     // Model contract; v1 manifests imply DISCRETE.
     MemberDynamics dynamics = MemberDynamics::DISCRETE;
@@ -30,8 +37,7 @@ struct BaseModelSpec {
 };
 
 struct MetaModelSpec {
-    std::string file;
-    std::string backend;
+    ModelBlockSpec model;
 };
 
 struct DecoderStageSpec {
