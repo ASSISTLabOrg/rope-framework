@@ -65,8 +65,8 @@ FetchContent_Declare(
 )
 FetchContent_Declare(
     rope_registry
-    URL      https://github.com/AssistLabOrg/rope-registry/archive/refs/tags/v0.8.tar.gz
-    URL_HASH SHA256=659ceee4b970a751d35ec654689be517d9179e967442af5008983f5268d7c58e
+    URL      https://github.com/AssistLabOrg/rope-registry/archive/refs/tags/v0.9.tar.gz
+    URL_HASH SHA256=a37b9396f4d8e3567d3a14b7d83451312c777cdcb84815e3e24bbac2b96fe1af
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
 FetchContent_MakeAvailable(nlohmann_json CLI11 rope_registry)
