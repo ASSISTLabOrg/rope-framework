@@ -108,6 +108,28 @@ ROPE_EXE=build/rope ROPE_FIXTURE_DIR=tests/fixtures pytest tests/python/ -v
 ```
 Exercises the full CLI round-trip: forecast (writes the cache file), single-point query, batch query, the discard-on-reforecast invariant, and error paths.
 
+### Test fixtures
+
+| Directory | Members |
+|-----------|---------|
+| `tests/fixtures/test_models/` | discrete only |
+| `tests/fixtures/test_models_ode/` | 2 discrete + 1 continuous ONNX (`explicit_rk`) |
+| `tests/fixtures/test_models_sindy/` | 2 discrete + 1 SINDy (`.sindy.json`), same vector field as `_ode` |
+
+Regenerate:
+```bash
+python tests/gen_fixtures.py --m 3 --ode-members 1 [--ode-format sindy] --out-dir tests/fixtures/<dir>
+```
+
+### Registry drift tests
+
+- `test_*_registry.cpp` check the C++ kind tables and parsers against rope-registry's kind lists and fixtures (`ROPE_REGISTRY_DIR`, set by CMake).
+- rope-registry is fetched at the tag pinned in `CMakeLists.txt`.
+- Test against a local checkout instead:
+```bash
+cmake -B build -DFETCHCONTENT_SOURCE_DIR_ROPE_REGISTRY=/path/to/rope-registry
+```
+
 ---
 
 ## Creating a release package
@@ -137,6 +159,6 @@ The targets defined in `CMakeLists.txt`:
 | `rope_core` | static lib | Platform layer (paths, memory-mapped files), datetime, types |
 | `rope_io` | static lib | CSV/binary I/O, config, stats, driver DB, IC table, cache manager, forecast-grid cache file |
 | `rope_interpolate` | static lib | Grid interpolator (`GridInterpolator<Grid>`, templated) |
-| `rope_forecast` | static lib | Full inference pipeline (requires ORT) |
+| `rope_forecast` | static lib | Inference pipeline: model/decoder/IC/rollout backends + pipeline kinds (requires ORT) |
 | `rope` | shared lib | C API (`librope.so` / `.dylib` / `.dll`) |
 | `rope_exe` | executable | CLI binary (`rope`) |

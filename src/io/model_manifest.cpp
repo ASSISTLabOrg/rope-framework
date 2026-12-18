@@ -242,6 +242,10 @@ ModelManifest ModelManifest::load(const std::filesystem::path& exported_dir) {
         if (m.grid.n_lst <= 0 || m.grid.n_lat <= 1 || m.grid.n_alt <= 1)
             throw std::runtime_error(
                 "ModelManifest::load: 'grid' counts must be positive, with n_lat/n_alt >= 2, in " + ps);
+        if (m.grid.n_alt > GRID_MAX_N_ALT)
+            throw std::runtime_error(
+                "ModelManifest::load: 'grid.n_alt' " + std::to_string(m.grid.n_alt) +
+                " exceeds the maximum of " + std::to_string(GRID_MAX_N_ALT) + " in " + ps);
         if (m.grid.lat_min_deg >= m.grid.lat_max_deg)
             throw std::runtime_error(
                 "ModelManifest::load: 'grid.lat_min_deg' must be < 'grid.lat_max_deg' in " + ps);

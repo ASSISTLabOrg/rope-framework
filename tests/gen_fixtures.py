@@ -36,7 +36,7 @@ With --out-dir DIR:
 Run locally:
     pip install onnx
     pip install torch --index-url https://download.pytorch.org/whl/cpu
-    python tests/gen_fixtures.py [--m N] [--split-alt ALT] [--ode-members N] [--out-dir DIR]
+    python tests/gen_fixtures.py [--m N] [--split-alt ALT] [--ode-members N] [--ode-format onnx|sindy] [--out-dir DIR]
 """
 
 import argparse

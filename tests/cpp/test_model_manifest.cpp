@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include "rope/io/model_manifest.h"
 #include "rope/core/types.h"
 
@@ -363,6 +364,24 @@ TEST_CASE("ModelManifest: grid.lat_min_deg >= lat_max_deg throws") {
     REQUIRE_THROWS_AS(
         ModelManifest::load(fs::temp_directory_path() / "rope_mtest_badlat"),
         std::runtime_error
+    );
+}
+
+TEST_CASE("ModelManifest: grid.n_alt above GRID_MAX_N_ALT throws") {
+    write_manifest(R"({
+      "schema_version": 1, "kind": "stacked_ensemble",
+      "runtime_requirements": {"onnxruntime":"1.25"},
+      "latent_dim": 10, "drivers": {"source": "s", "columns": [{"name": "f10", "description": "d"}]},
+      "validated": false,
+      "grid": {"n_lst":72,"n_lat":36,"n_alt":257,"lat_min_deg":-87.5,"lat_max_deg":87.5,"alt_min_km":100.0,"alt_max_km":980.0},
+      "ic": {"kind":"ic_lookup_table","params":{"grid_axes":["f10","kp"],"file":"ic_table.icbin"}},
+      "decoder": { "kind": "coae", "params": { "decode_batch_size": 120, "stages": [{"backends":{"onnx":"d.onnx"},"stats":"s.bin","alt_start":0,"alt_end":257}] } },
+      "stacked_ensemble": {"seq_len":3,"base_models":[{"file":"a.onnx","backend":"onnx","architecture":"lstm","inter_op_threads":1}],
+        "meta_model":{"file":"m.onnx","backend":"onnx"}}
+    })", "rope_mtest_bignalt");
+    REQUIRE_THROWS_WITH(
+        ModelManifest::load(fs::temp_directory_path() / "rope_mtest_bignalt"),
+        Catch::Matchers::ContainsSubstring("exceeds the maximum of 256")
     );
 }
 

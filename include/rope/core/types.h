@@ -6,6 +6,9 @@
 
 namespace rope {
 
+// Maximum altitude levels per grid; bounds the interpolator's fixed-size spline buffers.
+inline constexpr int GRID_MAX_N_ALT = 256;
+
 // Physical shape of a model's output grid; per-model (io::ModelManifest::grid), not a fixed global shape.
 struct GridSpec {
     int n_lst = 0;

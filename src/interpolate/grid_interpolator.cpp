@@ -48,6 +48,9 @@ GridInterpolator<Grid>::GridInterpolator(const Grid& grid, ExtrapolationOptions 
 {
     if (H_ == 0)
         throw std::runtime_error("GridInterpolator: empty grid");
+    if (grid.shape.n_alt > GRID_MAX_N_ALT)
+        throw std::runtime_error("GridInterpolator: n_alt=" + std::to_string(grid.shape.n_alt) +
+                                 " exceeds the maximum of " + std::to_string(GRID_MAX_N_ALT));
     precompute_polar_caps();
     set_extrapolation_options(opts);
 }
@@ -249,8 +252,8 @@ double GridInterpolator<Grid>::spline_eval(const double* y, int n, int zi, doubl
     // After substitution the (n-2) interior second-derivatives satisfy a tridiagonal
     // system with diagonal {6,4,...,4,6} and off-diag {0,1,...,1,0}.
     int N = n - 2;
-    double M[256] = {};
-    double rhs[256], cp[256];
+    double M[GRID_MAX_N_ALT] = {};
+    double rhs[GRID_MAX_N_ALT], cp[GRID_MAX_N_ALT];
     double h2inv = 6.0 / (h * h);
     for (int j = 0; j < N; ++j)
         rhs[j] = h2inv * (y[j] - 2.0*y[j+1] + y[j+2]);
@@ -362,7 +365,7 @@ double GridInterpolator<Grid>::spatial_interp(const FieldView& f,
     };
 
     // Bilinear LST/lat blend at every altitude level, then spline along altitude.
-    double yy[256];
+    double yy[GRID_MAX_N_ALT];
     for (int z = 0; z < n_alt; ++z) {
         double cl0 = lerp(logv(ai0,li0,z), logv(ai0,li1,z), wl);
         double cl1 = lerp(logv(ai1,li0,z), logv(ai1,li1,z), wl);

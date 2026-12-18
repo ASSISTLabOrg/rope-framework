@@ -1,7 +1,7 @@
 #pragma once
 // GridInterpolator — spatiotemporal density/uncertainty query on a ForecastGrid.
-// Grid axes are per-model (rope::GridSpec), not fixed constants. Spatial interpolation is in log10 space: bilinear in LST/lat, Catmull-Rom cubic in altitude.
-// HOLD: snap to next model hour. INTERP: trilinear at both bracket hours, then linear time blend.
+// Grid axes are per-model (rope::GridSpec), not fixed constants. Spatial interpolation is in log10 space: bilinear in LST/lat, not-a-knot cubic spline in altitude.
+// HOLD: snap to next model hour. INTERP: spatial interpolation at both bracket hours, then linear time blend.
 // Latitude beyond [lat_min_deg, lat_max_deg] blends toward a polar-cap average out to +/-90.
 // Altitude above alt_max_km optionally extrapolates log-linearly out to a hard ceiling; see ExtrapolationOptions.
 
@@ -110,7 +110,7 @@ private:
         float north_slope, north_intercept, south_slope, south_intercept;
     };
 
-    // Trilinear interpolation in log10 space for one field; extrapolates past alt_max_km via f's fit when in range.
+    // Bilinear LST/lat + altitude spline in log10 space for one field; extrapolates past alt_max_km via f's fit when in range.
     double spatial_interp(const FieldView& f, double lst, double lat, double alt_km) const;
 
     // Interpolate both density and uncertainty at a fixed time step.

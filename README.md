@@ -92,8 +92,8 @@ Returns density and uncertainty at the requested position, interpolated from the
 | `--mode hold` | Snap to the next model hour (no time blending) |
 | `--time` | UTC time within the forecast window |
 | `--lst` | Local Solar Time, hours [0, 24) |
-| `--lat` | Geodetic latitude, degrees [-87.5, 87.5] |
-| `--alt` | Altitude, km [100, 980] |
+| `--lat` | Geodetic latitude, degrees [-90, 90] (beyond the model grid blends to a polar-cap value) |
+| `--alt` | Altitude, km, from the model's `alt_min_km`; above `alt_max_km` extrapolates up to 2000 km |
 | `--no-extrapolate-altitude` | Disable log-linear extrapolation past the grid's `alt_max_km` |
 | `--n-etp-pts` | Altitude bins used to fit the extrapolation slope (`<=0` = use config/default) |
 
@@ -141,6 +141,26 @@ rope forecast --config /path/to/rope.conf --start "2024-06-01 00:00:00" --horizo
 ```
 
 `--config` is also accepted by `rope manifest`.
+
+### Restart from a saved state
+
+```
+rope forecast --start "2024-06-01 00:00:00" --horizon 24 --save-restart day1.lsbin
+rope forecast --start "2024-06-02 00:00:00" --horizon 24 --restart day1.lsbin
+```
+
+| Flag | Description |
+|------|-------------|
+| `--save-restart` | Save this run's latent trajectory (`.lsbin`); written only on success |
+| `--restart` | Start from a saved `.lsbin`; overrides `[restart]` and the model's IC, skips warm-up |
+
+### Convert an IC table
+
+```
+rope convert-ic --input ic_table.csv --output ic_table.icbin
+```
+
+Input columns: `F10,Kp,y1,...,yK`.
 
 ### Export as Zarr
 
@@ -282,7 +302,7 @@ int rope_get_manifest_info(const char* exported_dir, char* buf, int buf_len,
                            char* err_buf, int err_len);
 ```
 
-**Mode constants:** `ROPE_HOLD` (0) — snap to nearest model hour; `ROPE_INTERP` (1) — interpolate in time.
+**Mode constants:** `ROPE_HOLD` (0) — snap to next model hour; `ROPE_INTERP` (1) — interpolate in time.
 
 **Return codes:**
 

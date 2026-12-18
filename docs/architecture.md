@@ -42,7 +42,7 @@ There is no background process and no IPC. `rope forecast` and `rope get` are or
 | Directory | Namespace | Role |
 |-----------|-----------|------|
 | `src/cli/` | (binary entry point) | Argument parsing, running forecasts, querying the cache file, output formatting |
-| `src/forecast/` | `rope::forecast` | The full inference pipeline: driver loading through density decoding |
+| `src/forecast/` | `rope::forecast` | Inference pipeline: `backends/{models,decoders,ic,rollout,transforms}` (shared components), `pipelines/stacked_ensemble/` (per-kind pipeline) |
 | `src/interpolate/` | `rope::interpolate` | Grid interpolation; `GridInterpolator<Grid>` works over either the in-memory or memory-mapped grid representation |
 | `src/io/` | `rope::io` | File I/O: CSV/binary readers, config, stats, driver DB, IC table, forecast-grid cache file (`ForecastGridBin`, `MappedForecastGrid`) |
 | `src/capi/` | (C ABI) | Thin shared-library wrapper exposing `rope_open` / `rope_query` — memory-maps the cache file, no ONNX Runtime/libtorch dependency |
@@ -56,24 +56,26 @@ Public headers mirror the source layout under `include/rope/<module>/`. Nothing 
 
 ```
 rope.conf
-    └─ paths.exported_dir → model artifacts (ONNX, .bin, JSON)
+    └─ paths.exported_dir → model artifacts (model_manifest.json, ONNX/TorchScript/SINDy, .bin)
     └─ paths.driver_path  → sw_celestrack.swbin (or cache manager)
 
 At forecast time (`rope forecast`, runs once per invocation):
   1. SpaceWeatherDB         reads  .swbin → hourly F10.7, Kp, harmonics
-  2. ICTable                reads  ic_table.icbin → (F10, Kp) → K-D latent IC
+  2. select_ic_source       restart .lsbin (--restart) or IC table → K-D latent IC
   3. (pipeline internals)   builds X_init (S, D) and x_chunk (H+1, S, D)
-  4. SlidingWindowRollout   runs M base models → base_latents (M, H, K)
+  4. IRolloutStrategy       per member (sliding_window | explicit_rk) over make_model (neural_net | sindy)
+                            → base_latents (M, H, K)
   5. EnsembleFuser          fuses base_latents → mu_lat (H+1, K) + spread
   6. UT (optional)          propagates uncertainty through 2K+1 sigma points
   7. LatentDecoder          decodes mu_lat → density (H, n_lst, n_lat, n_alt) per this model's GridSpec
   8. ForecastGrid           stores density + uncertainty
-  9. ForecastGridBin::save  atomically writes the grid to the cache file, discarding any previous one
+  9. ForecastGridBinWriter  streams chunks to a temp file, renames over the cache file on success
 
 At query time (fast path), from `rope get` or the C API:
   MappedForecastGrid::open  memory-maps the cache file (or ForecastGridBin::load for a fully in-memory copy)
   GridInterpolator<Grid>.query_interp(time, lst, lat, alt_km)
-      → trilinear spatial + temporal linear interpolation in log10 space
+      → log10 spatial (bilinear LST/lat, cubic-spline altitude) at both bracket hours
+      → linear time blend
       → (density, uncertainty)
 ```
 
@@ -120,4 +122,4 @@ rope.so   →  rope_io          →  rope_core
 - [driver-system.md](driver-system.md) — driver data, cache, binary formats
 - [interpolation.md](interpolation.md) — grid structure and query logic
 - [forecast-cache-format.md](forecast-cache-format.md) — the on-disk cache file `rope forecast` writes and `rope get`/the C API read
-- [model-artifacts.md](model-artifacts.md) — ONNX models, stats files, JSON configs
+- [model-artifacts.md](model-artifacts.md) — exported directory: member/meta/decoder artifacts, stats, IC table

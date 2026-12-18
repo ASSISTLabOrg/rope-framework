@@ -8,11 +8,11 @@ Reference for contributors and integrators working with the ROPE source code dir
 | [building.md](building.md) | CMake options, dependency management, test categories, packaging |
 | [pipeline.md](pipeline.md) | The full inference pipeline step by step: driver loading, sequence building, base model rollout, meta fusion, Unscented Transform, latent decoding |
 | [driver-system.md](driver-system.md) | SpaceWeatherDB, DriverCacheManager, binary formats, IC table, preprocessing script |
-| [interpolation.md](interpolation.md) | ForecastGrid structure, coordinate handling, trilinear spatial interpolation in log₁₀ space, temporal blending |
+| [interpolation.md](interpolation.md) | ForecastGrid structure, coordinate handling, log₁₀ spatial interpolation (bilinear LST/lat, cubic-spline altitude), polar caps, altitude extrapolation, temporal blending |
 | [forecast-cache-format.md](forecast-cache-format.md) | The on-disk forecast-grid cache file: layout, atomic writes, memory-mapped reads |
-| [model-artifacts.md](model-artifacts.md) | ONNX models, stats files, manifest-driven driver/IC config, version compatibility |
+| [model-artifacts.md](model-artifacts.md) | Exported directory: member blocks (model/rollout kinds, SINDy artifact), meta model, decoder stages, stats, IC table, version compatibility |
 | [io.md](io.md) | CsvReader, ConfigReader, Stats/FeatureNormalizer, binary format details, adding new formats |
-| [adding-a-pipeline.md](adding-a-pipeline.md) | How to add a new pipeline kind: registry, manifest spec, checklist |
+| [adding-a-pipeline.md](adding-a-pipeline.md) | Adding a pipeline, rollout or model kind: registry, manifest spec, checklists |
 | [version-control.md](version-control.md) | Branch model: main/develop/feature/bugfix conventions and release tagging |
 | [github-actions.md](github-actions.md) | CI workflows: build matrix per branch type, release publish, cache cleanup |
 
@@ -29,8 +29,10 @@ If you are new to the codebase, read in this order:
 
 ```
 src/
-  cli/           entry point, argument parsing, forecast/get commands
-  forecast/      inference pipeline (pipeline.cpp + internal headers)
+  cli/           entry point, argument parsing, forecast/get/manifest/convert commands
+  forecast/      inference pipeline
+    backends/    models, decoders, ic, rollout, transforms
+    pipelines/   one directory per pipeline kind (stacked_ensemble)
   interpolate/   GridInterpolator<Grid>
   io/            all file I/O, incl. the forecast-grid cache file
   capi/          C shared-library wrapper (memory-maps the cache file)

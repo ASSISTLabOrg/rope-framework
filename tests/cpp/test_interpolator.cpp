@@ -54,6 +54,22 @@ TEST_CASE("GridInterpolator: empty grid throws on construction") {
     REQUIRE_THROWS_AS(GridInterpolator{empty}, std::runtime_error);
 }
 
+TEST_CASE("GridInterpolator: n_alt above GRID_MAX_N_ALT throws on construction") {
+    ForecastGrid g;
+    g.shape = test_shape();
+    g.shape.n_lst = 2; g.shape.n_lat = 2; g.shape.n_alt = rope::GRID_MAX_N_ALT + 1;
+    g.H = 1;
+    g.density.assign(g.shape.voxels(), 1.0f);
+    g.uncertainty.assign(g.shape.voxels(), 0.5f);
+    g.times = {epoch_h(0)};
+    REQUIRE_THROWS_AS(GridInterpolator{g}, std::runtime_error);
+    g.shape.n_alt = rope::GRID_MAX_N_ALT;
+    g.density.assign(g.shape.voxels(), 1.0f);
+    g.uncertainty.assign(g.shape.voxels(), 0.5f);
+    GridInterpolator gi(g);
+    CHECK_THAT(gi.query_hold(epoch_h(0), 1.0, 0.0, 500.0).density, WithinRel(1.0, 1e-9));
+}
+
 TEST_CASE("GridInterpolator: query_interp returns positive density and uncertainty") {
     auto grid = make_uniform_grid(1.0f, 0.5f);
     GridInterpolator gi(grid);

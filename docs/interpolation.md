@@ -79,14 +79,13 @@ Performed **independently per time step** in **log₁₀ space**:
 
 3. **Altitude axis:** uniform step (`(alt_max_km - alt_min_km) / (n_alt-1)`). Same approach; no wrapping.
 
-4. **Trilinear interpolation** in log₁₀ space across the 8 surrounding voxels:
+4. **Bilinear LST/lat** in log₁₀ space at every altitude level:
    ```
-   log_val = Σ w[i] * log10(density[cell_i])   for i in the 8 corners
-   physical = 10^log_val
+   y[z] = Σ w[i] * log10(density[lst_i, lat_i, z])   for the 4 LST/lat corners
    ```
-   Interpolating in log₁₀ space preserves the exponential density profile across altitude (which spans several orders of magnitude) and keeps the result physically non-negative.
+5. **Altitude:** not-a-knot cubic spline through `y[0..n_alt)`, evaluated at `alt_km`; linear if `n_alt < 4`. Result is `10^y(alt_km)` (non-negative).
 
-5. The same trilinear weights are applied to `uncertainty` without the log transform — uncertainty is interpolated linearly.
+6. `uncertainty` goes through the same log₁₀ path with its own values.
 
 ---
 
@@ -104,7 +103,7 @@ This only changes behavior for latitudes a model's grid doesn't natively cover (
 
 Density vs. altitude is not log-linear across a model's whole trained range (real curvature — scale height grows with altitude), but it *is* well-approximated by a local log-linear fit near the top of the grid. `GridInterpolator`'s constructor fits an ordinary-least-squares line, in log₁₀ space, per `(t, lst, lat)` column, using the `n_etp_pts` grid altitude bins nearest `alt_max_km`. This runs once at construction (and again whenever `set_extrapolation_options`/`rope_set_extrapolation` changes `n_etp_pts`), not per query.
 
-A query with `alt_km > alt_max_km` (and `extrapolate_altitude` on) evaluates that column's fitted line at `alt_km` instead of reading a real grid value, then proceeds through the same LST/latitude trilinear blend as an in-range query — so it composes correctly with polar-cap latitudes too: the polar caps carry their own separate fit (over the already-collapsed cap values) rather than reusing the real-column fit. Uncertainty is extrapolated the same way, from its own fit over the same window.
+A query with `alt_km > alt_max_km` (and `extrapolate_altitude` on) evaluates that column's fitted line at `alt_km` instead of reading a real grid value, then proceeds through the same bilinear LST/latitude blend as an in-range query — so it composes correctly with polar-cap latitudes too: the polar caps carry their own separate fit (over the already-collapsed cap values) rather than reusing the real-column fit. Uncertainty is extrapolated the same way, from its own fit over the same window.
 
 Controlled by `ExtrapolationOptions`:
 
@@ -127,9 +126,9 @@ density     = lerp(r0.density,     r1.density,     alpha)
 uncertainty = lerp(r0.uncertainty, r1.uncertainty, alpha)
 ```
 
-Temporal interpolation is **linear in physical density** (not log₁₀). Each time step is already in physical space after the spatial trilinear step, so linear blending is appropriate for the hourly cadence.
+Temporal interpolation is **linear in physical density** (not log₁₀). Each bracket hour is already back in physical space after the spatial step.
 
-**`query_hold`** snaps to the nearest time step `≤ t_query` (floor), bypassing temporal blending entirely.
+**`query_hold`** uses the next model hour `≥ t_query` (ceil); no temporal blending.
 
 ---
 
@@ -147,7 +146,7 @@ Both the CLI and the C API (`src/capi/rope.cpp`'s `classify_exception`) catch th
 
 ## Accuracy notes
 
-- **Spatial:** Trilinear interpolation in log₁₀ space is accurate for density profiles that are approximately log-linear in altitude (a reasonable assumption for the upper atmosphere). For highly structured features (e.g. storm-time density enhancements), there can be smoothing artefacts near the grid boundaries.
+- **Spatial:** bilinear LST/lat + cubic-spline altitude in log₁₀ space. Highly structured features (e.g. storm-time enhancements) can show smoothing near grid boundaries.
 - **Altitude extrapolation:** the local fit (last `n_etp_pts` bins) tracks the boundary region well, but accuracy degrades with distance past `alt_max_km` — it is not a substitute for a model trained to a higher ceiling. Treat extrapolated values past a few hundred km beyond `alt_max_km` with increasing caution.
 - **Temporal:** Linear blending is adequate for the 1-hour grid cadence. Sub-minute queries within an hour are well-served.
-- **LST periodicity:** The interpolation wraps the 72nd LST cell back to the 0th, which is correct for a zonally averaged model. The physical field is smooth at the wrap point.
+- **LST periodicity:** the last LST cell wraps to cell 0.

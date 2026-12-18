@@ -41,7 +41,14 @@ Header fields are read/written individually (not via a single packed-struct read
 
 ## Writing — atomicity
 
-`ForecastGridBin::save()` writes to a temporary file in the *same directory* as the target (never a system temp directory — cross-filesystem renames can silently degrade to non-atomic copy+delete on some standard library implementations), then calls `std::filesystem::rename()` to replace the real cache path. A reader never observes a partially-written file: the target path always holds either the previous complete forecast or the new one, never a mix. If `save()` fails partway through, the temp file is removed and the existing cache file (if any) is untouched.
+| Writer | Use |
+|---|---|
+| `ForecastGridBinWriter` | `rope forecast`: `write_chunk()` per `decode_chunk_hours` chunk, then `close()` |
+| `ForecastGridBin::save()` | tests/tooling; byte-identical output |
+
+- Both write a temp file in the target's directory, then `std::filesystem::rename()` over the cache path.
+- The temp file is discarded if `close()` is never reached; an existing cache file is untouched on failure.
+- Readers see the old complete file or the new one, never a partial one.
 
 This is also what gives the "second forecast discards the first" invariant: there is exactly one cache path, and each successful `rope forecast` atomically replaces whatever was there before.
 

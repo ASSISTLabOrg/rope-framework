@@ -1,6 +1,6 @@
 # Model Artifacts
 
-All runtime artifacts live in a single flat directory (`exported_dir`, configured via `paths.exported_dir` in `rope.conf`). They are produced by an external training pipeline and loaded when `rope forecast` runs. This service never modifies them.
+All runtime artifacts live in one flat directory (`paths.exported_dir` in `rope.conf`). Produced by an external training pipeline; read-only at runtime.
 
 ---
 
@@ -8,131 +8,163 @@ All runtime artifacts live in a single flat directory (`exported_dir`, configure
 
 ```
 <exported_dir>/
-    model_manifest.json                           # self-describing manifest; drives everything below
-    base_model_00.onnx  …  base_model_14.onnx     # 15 base temporal models
-    meta_model.onnx                               # ensemble fusion
-    coae_decoder.onnx                             # ONNX Runtime decoder (default)
-    coae_decoder.pt                               # LibTorch TorchScript decoder (optional)
-    coae_decoder.onnx.data                        # external weights (ORT large-model support)
-    stats_ts.bin                                  # feature normalizer statistics
-    stats_cae.bin                                 # CAE denormalizer statistics
-    meta_model_out_shape.bin                      # meta model output shape metadata
-    ic_table.icbin                                # IC lookup table (binary)
+    model_manifest.json          # self-describing manifest; names every file below
+    base_model_NN.onnx|.pt       # neural_net members (M from the manifest)
+    base_model_NN.sindy.json     # sindy members
+    meta_model.onnx|.pt          # ensemble fusion weights
+    coae_decoder.onnx|.pt        # decoder stage(s), per decoder.params.stages
+    stats_ts.bin                 # feature normalizer statistics
+    stats_cae.bin                # decoder denormalizer statistics (one per stage)
+    ic_table.icbin               # IC lookup table
 ```
 
-See the project's agent-facing knowledge base (`model-registry.md`) for the full `model_manifest.json` schema — driver columns/source, IC config, and grid shape are all declared there, not in separate files.
+- File names are whatever the manifest declares; the names above are exporter defaults.
+- Schemas live in rope-registry: `schemas/kinds/stacked_ensemble.schema.json`, `model_kinds.json`, `rollout_kinds.json`, `schemas/artifacts/sindy.schema.json`.
 
 ---
 
-## Base models — `base_model_00.onnx` … `base_model_14.onnx`
+## Base models — `stacked_ensemble.base_models[]`
 
-**Architecture split:**
-- `00`–`04`: LSTM
-- `05`–`09`: GRU
-- `10`–`14`: Transformer
+Member block:
 
-**I/O contract:**
-- Input: `(1, S=3, D)` — one S-step normalized feature window
-- Output: `(1, K=10)` — one normalized latent prediction
+| Field | Required | Meaning |
+|---|---|---|
+| `model` | yes | `{kind, params}` — how the member is evaluated |
+| `architecture` | yes | free label (e.g. `lstm`, `node_mlp`, `sindy_poly2`); logged at load only |
+| `dynamics` | yes | `discrete` or `continuous` |
+| `rollout` | yes | `{kind, params}` — time-stepping strategy |
+| `time_unit_hours` | continuous only | hours per model time unit |
+| `state_dim` | continuous, optional | state width P ≥ K (default K); latent is `z[0..K)` |
 
-The pipeline calls each base model H times (the rollout loop), not once with the full horizon. This is the auto-regressive structure: each prediction is fed back as the latent component of the next input window.
+Model kinds:
 
-Transformers use 2 inter-op ORT threads; LSTM/GRU use 1. This reflects empirical throughput characteristics — Transformers benefit from internal parallelism while LSTM/GRU are memory-bandwidth bound.
+| Kind | Params | Dynamics |
+|---|---|---|
+| `neural_net` | `file`, `backend` (`onnx`\|`libtorch`), `inter_op_threads` (optional) | discrete, continuous |
+| `sindy` | `file` (rope-sindy JSON) | continuous |
+
+Rollout kinds:
+
+| Kind | Params | Accepts |
+|---|---|---|
+| `sliding_window` | — | discrete |
+| `explicit_rk` | `method` (`euler`\|`rk2`\|`rk4`), `substeps`, `driver_interpolation` (`linear`\|`hold`) | continuous |
+
+Model kind → `dynamics` → rollout `accepts` is checked before any artifact loads; a mismatch fails the load.
+
+I/O contracts (normalized space):
+
+| Dynamics | Input | Output |
+|---|---|---|
+| discrete | `(1, S, D)` feature window | `(1, K)` next latent |
+| continuous | `(B, P + Dd)` `[state \| drivers]` | `(B, P)` dz/dt |
+
+- Discrete members run H times, auto-regressively.
+- Continuous members are integrated by `explicit_rk` and sampled at each hour.
+
+### SINDy artifact — `*.sindy.json`
+
+| Field | Meaning |
+|---|---|
+| `format`, `format_version` | `"rope-sindy"`, `1` |
+| `state_dim` | P |
+| `inputs` | must equal `z0..z{P-1}` + manifest `driver_columns`, in order |
+| `terms[]` | product of factors: `pow` (n 1–64), `sin(freq·x)`, `cos(freq·x)`; empty = 1 |
+| `coefficients[]` | sparse `[term, output, value]` triplets |
+
+- Evaluated natively in double precision with a fixed summation order; no ONNX Runtime.
+- Written by rope-dev-tools `export/sindy.py`.
 
 ---
 
-## Meta model — `meta_model.onnx`
+## Meta model — `stacked_ensemble.meta_model`
 
-Learned ensemble fusion. Takes the driver context and all 15 base predictions; produces a fused latent mean and per-timestep spread.
+`{model: {kind, params}}`; kind must support `discrete`.
 
-**Input (packed flat):**
+| | Shape |
+|---|---|
+| Input | `x_chunk (T, S, D)` feature windows |
+| Output, coefficient-level | `(T, M, K)` weights |
+| Output, member-level | `(T, M)` weights |
+
+Mode is detected from the output's rank (or its size, if flat).
+
 ```
-concat(
-    x_chunk[0..H-1],          # (H, S, D) driver context
-    base_latents_norm          # (M=15, H, K) base predictions
-)
+mean[t,k] = Σ_m w[t,m,k] · z_m[t,k]
+std[t,k]  = sqrt( Σ_m w[t,m,k] · (z_m[t,k] − mean[t,k])² )
 ```
-
-**Output:** `[mean (H×K) | std (H×K)]` — the first `H*K` floats are the mean latent trajectory; the remainder are per-timestep standard deviations (used to construct the ensemble covariance for the UT).
-
-Two output shapes are supported, auto-detected from `meta_model_out_shape.bin` at runtime:
-- `{T, K, 2}` — per-dimension fusion weights (richer)
-- `{T, 2*K}` — flat concat of mean and std
 
 ---
 
-## COAE decoder — `coae_decoder.onnx` / `coae_decoder.pt`
+## COAE decoder — `decoder.params.stages[]`
 
-Decodes latent vectors to physical density grids.
+Each stage decodes one altitude band `[alt_start, alt_end)`:
 
-**Input:** `(batch, K=10)` — latent vectors already denormalized to physical space
-**Output:** `(batch, 1, n_lst, n_lat, n_alt)` — log₁₀-normalized density, where `n_lst`/`n_lat`/`n_alt` are this model's `grid` shape declared in `model_manifest.json` (72×36×45 for the reference model below, but per-model in general)
+| Stage field | Meaning |
+|---|---|
+| `backends` | `{onnx: file, libtorch: file}`; at least one |
+| `stats` | stage's `stats_cae.bin` |
+| `alt_start`, `alt_end` | altitude bin range |
 
-**Denormalization:**
-```
-density_phys = 10 ^ (output_norm × σ_cae + μ_cae)
-```
-
-where `(μ_cae, σ_cae)` come from `stats_cae.bin`. This step is applied by `CoaeDenormalizer::apply_inplace()` (`rope/io/stats.h`) in the `LatentDecoder`.
-
-The decoder is the most compute-intensive step for long horizons (or when UT is enabled, where it processes `H×21` inputs). It is called with batches of up to `decode_batch_size` latent vectors (manifest default 120; capped lower via `rope.conf`'s `forecast.decode_batch_size` — see [pipeline.md](pipeline.md)). Manifest-side, `decode_batch_size` lives at `decoder.params.decode_batch_size`, alongside the per-stage `decoder.params.stages` array — both top-level, kind-agnostic fields (see `model-registry.md`'s "COAE decoder" section for the full manifest shape and the `IDecoder`/`make_decoder()`/`CoaeDecoder` abstraction).
-
-**Backend selection:** ONNX Runtime is the default. If built with `ROPE_USE_LIBTORCH=ON`, the `.pt` TorchScript file is used instead and respects `decoder.device = cuda`.
+- **Input:** `(batch, K)` physical latents.
+- **Output:** `(batch, 1, n_lst, n_lat, n_alt_stage)` log10-normalized density.
+- **Denormalization:** `density = 10 ^ (out × σ_cae + μ_cae)`, applied by `CoaeDenormalizer::apply_inplace()`.
+- **Batching:** batches hold up to `decoder.params.decode_batch_size` latents (default 120); `rope.conf` `forecast.decode_batch_size` can only lower it.
+- **Backend:** LibTorch builds use `libtorch` when the stage has it (honours `decoder.device`); otherwise `onnx`.
 
 ---
 
 ## `stats_ts.bin` — feature normalizer
 
-Z-score statistics for the full time-series feature vector `[latent | driver]`.
+Z-score statistics for `[latent | driver]`.
 
-**Binary format:**
 ```
 uint32  ndim
-uint32  shape[ndim]     // typically shape = [D]
+uint32  shape[ndim]     // typically [D]
 float32 mu[N]           // N = product(shape)
 float32 sigma[N]
 ```
 
-`D = K + driver_dim`, inferred at load time. Used by `FeatureNormalizer`:
-- `norm_full_inplace(float* x)` — normalizes the full `(K + driver_dim)` vector
-- `norm_driver_inplace(float* drv)` — normalizes only the driver portion (during rollout)
-- `denorm_latents_inplace(float* z)` — recovers physical latents from normalized latents
+`D = K + driver_dim`; `driver_dim` is derived from the shape. Used by `FeatureNormalizer`:
 
-The shape of `stats_ts.bin` implicitly determines `D`, which determines `driver_dim = D - K`.
-
----
-
-## `stats_cae.bin` — CAE denormalizer
-
-Z-score statistics for the decoder output.
-
-**Shape variants:**
-- `(1,)` — single scalar mean/sigma applied uniformly to all voxels
-- `(1, n_lst, n_lat, n_alt)` — per-voxel statistics (spatially varying normalization), matching this model's `grid` shape
-
-The shape is read at load time and the correct denormalization logic is selected automatically.
+| Method | Normalizes |
+|---|---|
+| `norm_full_inplace` | full `(K + driver_dim)` vector |
+| `norm_driver_inplace` | driver portion only |
+| `denorm_latents_inplace` | latents back to physical |
 
 ---
 
-## Driver columns and IC config
+## `stats_cae.bin` — decoder denormalizer
 
-Both declared as top-level, required blocks in `model_manifest.json` (`drivers`, `ic`) — no separate config files:
+| Shape | Meaning |
+|---|---|
+| `(1,)` | scalar μ/σ for all voxels |
+| `(1, n_lst, n_lat, n_alt)` | per-voxel μ/σ matching the stage's grid |
 
-- `drivers.columns` (array of `{name, description}`) + `drivers.source` (string) drive `fill_driver()` in the pipeline, which now resolves each column generically via `DriverRow::get(name)` rather than a hardcoded per-name dispatch. Adding a new driver feature (e.g. `ap`, `dst`) really is a training-time decision now — no code changes required, as long as the raw data source (CSV or `.swbin`) actually supplies that column. `drivers.source` is the key passed to `DriverCacheManager::get_path()` when no explicit `driver_path` is set.
-- `ic.params.grid_axes` (exactly 2 axis names) and the top-level `latent_dim` validate that the loaded IC table matches the model's expected axes and `K` — the pipeline cross-checks the table's own auto-detected/stored axis names against `grid_axes` and throws on mismatch.
+Selected automatically from the shape at load.
 
-See `model-registry.md` for the full schema.
+---
+
+## Drivers and IC config
+
+- `drivers.columns` (`{name, description}`) are resolved by name via `DriverRow::get()`. The `drivers.source` key picks the cache file when no `driver_path` is set.
+- `ic.params.grid_axes` (2 names) and `latent_dim` must match the IC table's axes and K; a mismatch throws.
 
 ---
 
 ## `ic_table.icbin`
 
-Binary IC lookup table (see [driver-system.md](driver-system.md) for the v2 format). Maps a 2-axis grid (commonly F10, Kp, but declared per model via `ic.params.grid_axes`) to `K`-dimensional latent initial conditions via bilinear interpolation.
-
-Converted from `IC_Table_modified.csv` via `rope convert-ic`.
+- Binary IC lookup table; format in [driver-system.md](driver-system.md).
+- Maps the 2-axis grid (`ic.params.grid_axes`, commonly F10/Kp) to K-dim latent ICs by bilinear interpolation.
+- Built from CSV via `rope convert-ic`.
+- Skipped when a restart `.lsbin` is given (`rope forecast --restart`).
 
 ---
 
 ## Version compatibility
 
-The `forecast-invariants.md` rule applies: model artifacts are version-locked to the runtime they were exported with. ORT and LibTorch versions are pinned in `cmake/Dependencies.cmake`. Loading a model exported against a different ORT version is a hard failure. Never silently downgrade or substitute — a mismatch that appears to work may produce wrong results.
+- `runtime_requirements` records the ORT/LibTorch versions used for export.
+- A mismatch with the linked runtime is a hard failure at load.
+- Pinned versions: `cmake/Dependencies.cmake`.
+- `sindy` members add no runtime requirement.
