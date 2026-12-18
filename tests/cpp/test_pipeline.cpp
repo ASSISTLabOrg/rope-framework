@@ -1,6 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include "rope/forecast/pipeline.h"
 #include "rope/core/types.h"
+#include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -246,6 +248,51 @@ TEST_CASE("Pipeline: load logs one line per member with model kind, backend, arc
     CHECK(has("base_models[0]: neural_net/onnx (lstm), discrete, rollout sliding_window"));
     CHECK(has("base_models[2]: neural_net/onnx (neural_ode), continuous, rollout explicit_rk"));
     CHECK(has("meta_model: neural_net/onnx"));
+}
+
+// Config for the SINDy fixture: test_models_ode with member 2's field as a rope-sindy artifact.
+static rope::forecast::Config make_sindy_config(bool uncertainty) {
+    auto cfg = make_ode_config(uncertainty);
+    cfg.exported_dir = fs::path(ROPE_FIXTURE_DIR) / "test_models_sindy";
+    return cfg;
+}
+
+TEST_CASE("Pipeline: SINDy member produces a valid, deterministic ForecastGrid") {
+    auto pipe = rope::forecast::load(make_sindy_config(true));
+    std::vector<float> l1, l2;
+    auto g1 = pipe->run(TEST_START, TEST_HORIZON, &l1);
+    auto g2 = pipe->run(TEST_START, TEST_HORIZON, &l2);
+    CHECK(static_cast<int>(g1.density.size()) == TEST_H_LAT * g1.shape.voxels());
+    for (float d : g1.density)     CHECK(d > 0.0f);
+    for (float u : g1.uncertainty) CHECK(u >= 0.0f);
+    CHECK(l1 == l2);
+    CHECK(g1.density == g2.density);
+}
+
+TEST_CASE("Pipeline: SINDy member matches the same field exported as ONNX") {
+    std::vector<float> l_sindy, l_onnx;
+    rope::forecast::load(make_sindy_config(false))->run(TEST_START, TEST_HORIZON, &l_sindy);
+    rope::forecast::load(make_ode_config(false))->run(TEST_START, TEST_HORIZON, &l_onnx);
+    REQUIRE(l_sindy.size() == l_onnx.size());
+    float max_diff = 0.0f, max_abs = 0.0f;
+    for (std::size_t i = 0; i < l_sindy.size(); ++i) {
+        max_diff = std::max(max_diff, std::abs(l_sindy[i] - l_onnx[i]));
+        max_abs  = std::max(max_abs, std::abs(l_onnx[i]));
+    }
+    INFO("max |sindy - onnx| = " << max_diff);
+    CHECK(max_abs > 0.0f);
+    CHECK(max_diff <= 1e-5f);  // ORT float32 Gemm vs SINDy double accumulation
+}
+
+TEST_CASE("Pipeline: SINDy member load log names kind without backend") {
+    auto cfg = make_sindy_config(false);
+    std::vector<std::string> lines;
+    cfg.log = [&](std::string_view l) { lines.emplace_back(l); };
+    rope::forecast::load(cfg);
+    bool found = false;
+    for (const auto& l : lines)
+        found |= l.find("base_models[2]: sindy (sindy_linear), continuous, rollout explicit_rk") != std::string::npos;
+    CHECK(found);
 }
 
 TEST_CASE("Pipeline: mixed ensemble run() is deterministic") {

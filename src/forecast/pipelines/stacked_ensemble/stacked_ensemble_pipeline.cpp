@@ -135,7 +135,8 @@ void StackedEnsemblePipeline::load_base_models(
     const Config& cfg, const io::ModelManifest& manifest, const fs::path& dir)
 {
     const auto& spec = *manifest.stacked_ensemble;
-    const ModelLoadContext ctx{dir, manifest.runtime_requirements, cfg.intra_threads_base, "cpu"};
+    const ModelLoadContext ctx{dir, manifest.runtime_requirements, manifest.driver_columns,
+                               cfg.intra_threads_base, "cpu"};
     log_("Loading " + std::to_string(M_) + " base models\xe2\x80\xa6");
     base_models_.reserve(M_);
     for (int i = 0; i < M_; ++i) {
@@ -158,7 +159,8 @@ void StackedEnsemblePipeline::load_meta_model(
         meta_threads = static_cast<int>(std::thread::hardware_concurrency());
 
     log_("Loading meta model\xe2\x80\xa6");
-    const ModelLoadContext ctx{dir, manifest.runtime_requirements, meta_threads, "cpu"};
+    const ModelLoadContext ctx{dir, manifest.runtime_requirements, manifest.driver_columns,
+                               meta_threads, "cpu"};
     log_("  meta_model: " + describe_model(spec.meta_model.model));
     meta_model_ = std::make_unique<EnsembleFuser>(
         make_model(spec.meta_model.model, ctx, "meta_model"), K_, S_, D, M_);

@@ -1,0 +1,141 @@
+{
+  "schema_version": 2,
+  "kind": "stacked_ensemble",
+  "runtime_requirements": {
+    "onnxruntime": "1.25",
+    "libtorch": "2.7"
+  },
+  "latent_dim": 10,
+  "drivers": {
+    "source": "celestrak_sw",
+    "columns": [
+      {
+        "name": "f10",
+        "description": "F10.7 cm solar radio flux (SFU)."
+      },
+      {
+        "name": "kp",
+        "description": "Kp planetary geomagnetic index (0-9 scale)."
+      },
+      {
+        "name": "t1",
+        "description": "sin(2*pi*hour/24) - diurnal phase harmonic."
+      },
+      {
+        "name": "t2",
+        "description": "cos(2*pi*hour/24) - diurnal phase harmonic."
+      },
+      {
+        "name": "t3",
+        "description": "sin(2*pi*day_of_year/365.25) - annual phase harmonic."
+      },
+      {
+        "name": "t4",
+        "description": "cos(2*pi*day_of_year/365.25) - annual phase harmonic."
+      }
+    ]
+  },
+  "validated": false,
+  "grid": {
+    "n_lst": 72,
+    "n_lat": 36,
+    "n_alt": 45,
+    "lat_min_deg": -87.5,
+    "lat_max_deg": 87.5,
+    "alt_min_km": 100.0,
+    "alt_max_km": 980.0
+  },
+  "ic": {
+    "kind": "ic_lookup_table",
+    "params": {
+      "grid_axes": [
+        "f10",
+        "kp"
+      ],
+      "file": "ic_table.icbin"
+    }
+  },
+  "decoder": {
+    "kind": "coae",
+    "params": {
+      "decode_batch_size": 120,
+      "stages": [
+        {
+          "backends": {
+            "onnx": "coae_decoder.onnx",
+            "libtorch": "coae_decoder.pt"
+          },
+          "stats": "stats_cae.bin",
+          "alt_start": 0,
+          "alt_end": 45
+        }
+      ]
+    }
+  },
+  "stacked_ensemble": {
+    "seq_len": 3,
+    "base_models": [
+      {
+        "model": {
+          "kind": "neural_net",
+          "params": {
+            "file": "base_model_00.onnx",
+            "backend": "onnx",
+            "inter_op_threads": 1
+          }
+        },
+        "architecture": "lstm",
+        "dynamics": "discrete",
+        "rollout": {
+          "kind": "sliding_window",
+          "params": {}
+        }
+      },
+      {
+        "model": {
+          "kind": "neural_net",
+          "params": {
+            "file": "base_model_01.onnx",
+            "backend": "onnx",
+            "inter_op_threads": 1
+          }
+        },
+        "architecture": "lstm",
+        "dynamics": "discrete",
+        "rollout": {
+          "kind": "sliding_window",
+          "params": {}
+        }
+      },
+      {
+        "model": {
+          "kind": "sindy",
+          "params": {
+            "file": "base_model_02.sindy.json"
+          }
+        },
+        "architecture": "sindy_linear",
+        "dynamics": "continuous",
+        "time_unit_hours": 1.0,
+        "rollout": {
+          "kind": "explicit_rk",
+          "params": {
+            "method": "rk4",
+            "substeps": 4,
+            "driver_interpolation": "hold"
+          }
+        }
+      }
+    ],
+    "meta_model": {
+      "model": {
+        "kind": "neural_net",
+        "params": {
+          "file": "meta_model.onnx",
+          "backend": "onnx",
+          "inter_op_threads": 1
+        }
+      }
+    }
+  }
+}

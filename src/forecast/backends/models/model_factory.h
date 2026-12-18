@@ -24,6 +24,7 @@ std::vector<ModelKindInfo> known_model_kinds();
 struct ModelLoadContext {
     std::filesystem::path   dir;                   // exported_dir; params paths resolve against it
     io::RuntimeRequirements runtime_requirements;  // a backend is usable only if its runtime is set here
+    std::vector<std::string> driver_columns;       // manifest driver order; sindy inputs must match it
     int                     intra_op_threads = 1;
     std::string             device           = "cpu";
 };

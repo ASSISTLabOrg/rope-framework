@@ -116,7 +116,7 @@ TEST_CASE("check_model_block: backend without its runtime requirement throws") {
 }
 
 TEST_CASE("make_model: rejects invalid blocks before touching the file") {
-    const ModelLoadContext ctx{fs::temp_directory_path(), both_runtimes(), 1, "cpu"};
+    const ModelLoadContext ctx{fs::temp_directory_path(), both_runtimes(), {}, 1, "cpu"};
     CHECK_THROWS_WITH(make_model(ModelBlockSpec{"sindy_library", "{}"}, ctx, "base_models[0]"),
                       ContainsSubstring("unknown model kind"));
     CHECK_THROWS_WITH(make_model(neural_net(R"({"file":"a.onnx","backend":"onnx"})"), ctx, "base_models[0]"),
@@ -125,7 +125,8 @@ TEST_CASE("make_model: rejects invalid blocks before touching the file") {
 
 TEST_CASE("make_model: registry model-level invalid fixtures load in io but fail check_model_block") {
     for (const char* name : {"invalid_model_unknown_kind.json", "invalid_model_bad_params.json",
-                             "invalid_model_meta_bad_params.json"}) {
+                             "invalid_model_meta_bad_params.json", "invalid_model_sindy_discrete.json",
+                             "invalid_model_sindy_bad_params.json"}) {
         INFO(name);
         CHECK(any_block_throws(load_registry_fixture(name)));
     }
@@ -133,8 +134,40 @@ TEST_CASE("make_model: registry model-level invalid fixtures load in io but fail
 
 TEST_CASE("make_model: registry valid v1 and v2 fixtures pass check_model_block") {
     for (const char* name : {"valid_manifest_v2_discrete.json", "valid_manifest_ode.json",
-                             "valid_manifest_ode_augmented.json", "valid_manifest.json"}) {
+                             "valid_manifest_ode_augmented.json", "valid_manifest.json",
+                             "valid_manifest_sindy.json"}) {
         INFO(name);
         CHECK_FALSE(any_block_throws(load_registry_fixture(name)));
     }
+}
+
+TEST_CASE("check_model_block: sindy is continuous-only and takes only a file") {
+    const ModelBlockSpec ok{"sindy", R"({"file":"m.sindy.json"})"};
+    CHECK_NOTHROW(check_model_block(ok, MemberDynamics::CONTINUOUS, RuntimeRequirements{}, "base_models[3]"));
+    CHECK(describe_model(ok) == "sindy");
+    CHECK_THROWS_WITH(check_model_block(ok, MemberDynamics::DISCRETE, RuntimeRequirements{}, "base_models[3]"),
+                      ContainsSubstring("base_models[3]") && ContainsSubstring("does not support discrete"));
+    CHECK_THROWS_WITH(check_model_block(ok, MemberDynamics::DISCRETE, RuntimeRequirements{}, "meta_model"),
+                      ContainsSubstring("meta_model"));
+    for (const char* p : {R"({})", R"({"file":""})", R"({"file":"m.sindy.json","backend":"onnx"})"}) {
+        INFO(p);
+        CHECK_THROWS_AS(check_model_block({"sindy", p}, MemberDynamics::CONTINUOUS, RuntimeRequirements{},
+                                          "base_models[0]"), std::runtime_error);
+    }
+}
+
+TEST_CASE("make_model: sindy loads its artifact and checks driver order against the manifest") {
+    const fs::path dir = fs::temp_directory_path() / "rope_sindy_make_model";
+    fs::create_directories(dir);
+    std::ofstream(dir / "m.sindy.json") << R"({"format":"rope-sindy","format_version":1,"state_dim":1,
+      "inputs":["z0","f10","kp"],"terms":[{"factors":[{"input":0,"fn":"pow","n":1}]}],"coefficients":[[0,0,-0.5]]})";
+    const ModelBlockSpec block{"sindy", R"({"file":"m.sindy.json"})"};
+
+    auto m = make_model(block, ModelLoadContext{dir, {}, {"f10", "kp"}, 1, "cpu"}, "base_models[0]");
+    std::vector<int64_t> shape;
+    CHECK(m->infer({2.0f, 0.0f, 0.0f}, {1, 3}, shape) == std::vector<float>{-1.0f});
+    CHECK(m->name() == "m.sindy.json");
+
+    CHECK_THROWS_WITH(make_model(block, ModelLoadContext{dir, {}, {"kp", "f10"}, 1, "cpu"}, "base_models[0]"),
+                      ContainsSubstring("base_models[0]") && ContainsSubstring("driver_columns"));
 }

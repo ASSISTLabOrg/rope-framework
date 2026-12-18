@@ -201,7 +201,7 @@ Reference model (`K=10`, 72×36×45 grid): ~19.6 MB/chunk-hour with uncertainty 
 | Kind dispatch | `src/forecast/pipeline_registry.h/.cpp` |
 | Pipeline implementation | `src/forecast/pipelines/stacked_ensemble/stacked_ensemble_pipeline.h/.cpp` |
 | Ensemble fuser | `src/forecast/pipelines/stacked_ensemble/ensemble_fuser.h` |
-| Model interface, factory, backends | `src/forecast/backends/models/` (`model_interface.h`, `model_factory.h/.cpp`, `onnx_model.h`, `libtorch_model.h`) |
+| Model interface, factory, backends | `src/forecast/backends/models/` (`model_interface.h`, `model_factory.h/.cpp`, `onnx_model.h`, `libtorch_model.h`, `sindy_model.h/.cpp`) |
 | Runtime version check | `src/forecast/backends/models/runtime_compat.h/.cpp` |
 | Decoder abstraction | `src/forecast/backends/decoders/` (`decoder.h`, `decoder_factory.h/.cpp`, `coae_decoder.h/.cpp`, `latent_decoder.h`, `grid_stitch.h`) |
 | IC source abstraction | `src/forecast/backends/ic/` (`ic_source.h`, `ic_source_factory.h/.cpp`, `lookup_table_ic_source.h`, `restart_ic_source.h`) |

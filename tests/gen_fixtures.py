@@ -26,7 +26,7 @@ With --split-alt ALT (must accompany --m or standalone):
 With --ode-members N (requires --out-dir):
   The last N of the --m members become continuous-time members; manifest is schema_version 2
   (every member and the meta model get explicit model blocks; members also get dynamics + rollout). Linear vector field dz/dt = -ODE_A*z + ODE_B*u_f10,
-  explicit_rk rollout: rk4, hold, 4 substeps.
+  explicit_rk rollout: rk4, hold, 4 substeps. --ode-format sindy writes that field as a rope-sindy artifact instead of ONNX.
 
 With --out-dir DIR:
   Write model artifacts to DIR instead of tests/fixtures/test_models/.
@@ -69,6 +69,8 @@ parser.add_argument("--split-alt", type=int,  default=None,
                     help="Altitude index to split decoders at (generates two decoder stages)")
 parser.add_argument("--ode-members", type=int, default=0,
                     help="Number of trailing members that are continuous-time (needs --out-dir)")
+parser.add_argument("--ode-format", choices=("onnx", "sindy"), default="onnx",
+                    help="Artifact for the --ode-members vector fields: ONNX neural_net or rope-sindy (same field)")
 parser.add_argument("--out-dir",   type=Path, default=None,
                     help="Output directory (default: tests/fixtures/test_models/)")
 args = parser.parse_args()
@@ -78,6 +80,8 @@ SPLIT_ALT = args.split_alt
 OUT_DIR   = args.out_dir if args.out_dir else FIXTURES / "test_models"
 IS_CUSTOM = args.out_dir is not None
 N_ODE     = args.ode_members
+ODE_FMT   = args.ode_format
+DRIVER_NAMES = ["f10", "kp", "t1", "t2", "t3", "t4"]
 
 if not (0 <= N_ODE <= M):
     print(f"ERROR: --ode-members must be in [0, {M}], got {N_ODE}", file=sys.stderr)
@@ -246,8 +250,26 @@ def is_ode(i):
     """Whether member i is one of the trailing --ode-members continuous members."""
     return i >= M - N_ODE
 
+def _linear_sindy_field(state_dim=K):
+    """rope-sindy artifact of the same field as _linear_vector_field: dz/dt = -ODE_A*z + ODE_B*u[0]."""
+    inputs = [f"z{p}" for p in range(state_dim)] + DRIVER_NAMES
+    terms = [{"factors": [{"input": p, "fn": "pow", "n": 1}]} for p in range(state_dim)]
+    terms.append({"factors": [{"input": state_dim, "fn": "pow", "n": 1}]})
+    coeffs = [[p, p, -ODE_A] for p in range(state_dim)] + [[state_dim, p, ODE_B] for p in range(state_dim)]
+    return {"format": "rope-sindy", "format_version": 1, "state_dim": state_dim,
+            "inputs": inputs, "terms": terms, "coefficients": coeffs}
+
+
+def member_file(i):
+    """Artifact file name of member i."""
+    return f"base_model_{i:02d}.sindy.json" if is_ode(i) and ODE_FMT == "sindy" else f"base_model_{i:02d}.onnx"
+
+assert DD == len(DRIVER_NAMES)
 for i in range(M):
-    name = f"base_model_{i:02d}.onnx"
+    name = member_file(i)
+    if name.endswith(".sindy.json"):
+        (OUT_DIR / name).write_text(json.dumps(_linear_sindy_field(), indent=2) + "\n", encoding="utf-8")
+        continue
     model = (_linear_vector_field(f"ode_{i:02d}") if is_ode(i)
              else _gemm_zero(f"base_{i:02d}", in_shape=[1, S, D], out_dim=K))
     onnx.save(model, str(OUT_DIR / name))
@@ -302,9 +324,11 @@ if IS_CUSTOM:
     base_models = []
     for i in range(M):
         if is_ode(i):
+            sindy = ODE_FMT == "sindy"
             base_models.append({
-                "model": neural_net(f"base_model_{i:02d}.onnx"),
-                "architecture": "neural_ode",
+                "model": ({"kind": "sindy", "params": {"file": member_file(i)}} if sindy
+                          else neural_net(member_file(i))),
+                "architecture": "sindy_linear" if sindy else "neural_ode",
                 "dynamics": "continuous",
                 "time_unit_hours": 1.0,
                 "rollout": {"kind": "explicit_rk",

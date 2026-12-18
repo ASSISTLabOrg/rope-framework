@@ -80,6 +80,7 @@ if(TARGET rope_forecast)
         test_restart_ic.cpp
         test_rollout_factory.cpp
         test_model_factory.cpp
+        test_sindy_model.cpp
     )
     target_link_libraries(rope_pipeline_tests
         PRIVATE Catch2::Catch2WithMain

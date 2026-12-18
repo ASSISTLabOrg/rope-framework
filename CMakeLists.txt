@@ -65,8 +65,8 @@ FetchContent_Declare(
 )
 FetchContent_Declare(
     rope_registry
-    URL      https://github.com/AssistLabOrg/rope-registry/archive/refs/tags/v0.9.tar.gz
-    URL_HASH SHA256=a37b9396f4d8e3567d3a14b7d83451312c777cdcb84815e3e24bbac2b96fe1af
+    URL      https://github.com/AssistLabOrg/rope-registry/archive/refs/tags/v0.10.tar.gz
+    URL_HASH SHA256=0b4fa95a4d2b72d8d00969ea08dd27a0b25a443e88b77310cc74d85cfc385c7d
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
 FetchContent_MakeAvailable(nlohmann_json CLI11 rope_registry)
@@ -229,6 +229,7 @@ if(ORT_INC AND ORT_LIB)
         src/forecast/config_builder.cpp
         src/forecast/backends/models/runtime_compat.cpp
         src/forecast/backends/models/model_factory.cpp
+        src/forecast/backends/models/sindy_model.cpp
         src/forecast/backends/ic/ic_source_factory.cpp
         src/forecast/backends/decoders/decoder_factory.cpp
         src/forecast/backends/decoders/coae_decoder.cpp

@@ -1,5 +1,6 @@
 #include "backends/models/model_factory.h"
 #include "backends/models/onnx_model.h"
+#include "backends/models/sindy_model.h"
 #ifdef ROPE_USE_LIBTORCH
 #  include "backends/models/libtorch_model.h"
 #endif
@@ -17,6 +18,7 @@ namespace rope::forecast {
 namespace {
 
 constexpr const char* NEURAL_NET = "neural_net";
+constexpr const char* SINDY      = "sindy";
 
 // Validated neural_net params.
 struct NeuralNetParams {
@@ -91,6 +93,23 @@ NeuralNetParams parse_neural_net(const nlohmann::json& p, const io::RuntimeRequi
     return out;
 }
 
+// Parses and validates sindy params; returns the artifact file.
+std::string parse_sindy_params(const nlohmann::json& p, const std::string& at) {
+    for (const auto& [key, _] : p.items())
+        if (key != "file")
+            throw std::runtime_error(at + "unknown params key '" + key + "'");
+    if (!p.contains("file") || !p["file"].is_string() || p["file"].get<std::string>().empty())
+        throw std::runtime_error(at + "missing 'file'");
+    return p["file"].get<std::string>();
+}
+
+// Validates block params for its kind; the kind must already be known.
+void check_params(const io::ModelBlockSpec& block, const io::RuntimeRequirements& reqs, const std::string& at) {
+    const nlohmann::json params = parse_params(block, at);
+    if (block.kind == SINDY) parse_sindy_params(params, at);
+    else                     parse_neural_net(params, reqs, at);
+}
+
 } // namespace
 
 std::unique_ptr<IModel> make_model(
@@ -117,6 +136,7 @@ std::unique_ptr<IModel> make_model(
 std::vector<ModelKindInfo> known_model_kinds() {
     return {
         {NEURAL_NET, {io::MemberDynamics::DISCRETE, io::MemberDynamics::CONTINUOUS}},
+        {SINDY,      {io::MemberDynamics::CONTINUOUS}},
     };
 }
 
@@ -131,18 +151,22 @@ void check_model_block(const io::ModelBlockSpec& block, io::MemberDynamics dynam
         throw std::runtime_error(at + "does not support " + io::dynamics_name(dynamics) +
                                  " dynamics (supports: " + supported + ")");
     }
-    parse_neural_net(parse_params(block, at), reqs, at);
+    check_params(block, reqs, at);
 }
 
 std::string describe_model(const io::ModelBlockSpec& block) {
     const auto p = nlohmann::json::parse(block.params_json);
-    return block.kind + "/" + p.value("backend", std::string{"?"});
+    return p.contains("backend") ? block.kind + "/" + p["backend"].get<std::string>() : block.kind;
 }
 
 std::unique_ptr<IModel> make_model(const io::ModelBlockSpec& block, const ModelLoadContext& ctx,
                                    const std::string& where) {
     const std::string at = prefix(where, block.kind);
     find_kind(block.kind, at);
+    if (block.kind == SINDY) {
+        const std::string file = parse_sindy_params(parse_params(block, at), at);
+        return std::make_unique<SindyModel>(load_sindy_artifact(ctx.dir / file, ctx.driver_columns, at), file);
+    }
     const NeuralNetParams p = parse_neural_net(parse_params(block, at), ctx.runtime_requirements, at);
     return make_model((ctx.dir / p.file).string(), p.backend, ctx.intra_op_threads,
                       p.inter_op_threads, false, ctx.device);
